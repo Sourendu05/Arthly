@@ -9,7 +9,9 @@ plugins {
 android {
     namespace = "com.sourendu.arthly"
     compileSdk {
-        version = release(37)
+        version = release(37) {
+            minorApiLevel = 2
+        }
     }
 
     defaultConfig {
@@ -50,6 +52,13 @@ android {
 
 ksp {
     arg("room.schemaLocation", "$projectDir/schemas")
+}
+
+// Hilt 2.61 bundles a metadata reader that stops at Kotlin 2.4. Remove once Hilt supports 2.5.
+configurations.configureEach {
+    resolutionStrategy {
+        force(libs.kotlin.metadata.jvm.get().toString())
+    }
 }
 
 dependencies {
