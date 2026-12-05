@@ -44,6 +44,16 @@ class BudgetEngineTest {
     }
 
     @Test
+    fun partialSplit_neverHandsOutMoreThanItsShare() {
+        // 3 x 33.33% of 10 paise is 9.999, so 9 paise: the tenth stays unallocated.
+        val distributed = BudgetEngine.distributeBasisPoints(10L, listOf(3333, 3333, 3333))
+        assertEquals(9L, distributed.sum())
+
+        val half = BudgetEngine.distributeBasisPoints(5333333L, listOf(2500, 2500))
+        assertEquals(2666666L, half.sum())
+    }
+
+    @Test
     fun coreBudgetFormula_calculatesLeftAccurately() {
         // Left = Allocated + CarriedIn + MovedIn - MovedOut - Paid - Pending
         val left = BudgetEngine.calculateLeft(

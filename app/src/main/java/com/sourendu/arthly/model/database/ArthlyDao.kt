@@ -4,33 +4,48 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
-import androidx.room.Transaction
 import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
+/** Spending of one subcategory in one cycle, split by the category it was recorded under. */
+data class SpendAggregate(
+    val subcategoryId: String?,
+    val categoryKey: String,
+    val paidPaise: Long,
+    val pendingPaise: Long
+)
+
+/** A balance derived from the ledger. */
+data class LedgerBalance(
+    val id: String,
+    val balancePaise: Long
+)
+
+/*
+ * Rows that other tables reference are never inserted with REPLACE: SQLite implements it as
+ * delete-then-insert, which would break the foreign keys or silently drop ledger rows.
+ */
 @Dao
 interface ArthlyDao {
 
     // --- Categories & Subcategories ---
-    @Query("SELECT * FROM categories ORDER BY sortOrder ASC")
-    fun getAllCategories(): Flow<List<CategoryEntity>>
-
     @Query("SELECT * FROM categories ORDER BY sortOrder ASC")
     suspend fun getAllCategoriesDirect(): List<CategoryEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCategories(categories: List<CategoryEntity>)
 
-    @Query("SELECT * FROM subcategories WHERE isArchived = 0 ORDER BY sortOrder ASC, name ASC")
-    fun getAllActiveSubcategories(): Flow<List<SubcategoryEntity>>
+    /** Includes archived subcategories, so history keeps its names. */
+    @Query("SELECT * FROM subcategories ORDER BY sortOrder ASC, name ASC")
+    fun getAllSubcategories(): Flow<List<SubcategoryEntity>>
 
     @Query("SELECT * FROM subcategories ORDER BY sortOrder ASC, name ASC")
     suspend fun getAllSubcategoriesDirect(): List<SubcategoryEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertSubcategories(subcategories: List<SubcategoryEntity>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert
     suspend fun insertSubcategory(subcategory: SubcategoryEntity)
 
     @Update
@@ -39,11 +54,23 @@ interface ArthlyDao {
     @Query("DELETE FROM subcategories WHERE id = :id AND isGeneral = 0")
     suspend fun deleteSubcategory(id: String)
 
+    /** Number of ledger rows, bills, funds and closed-cycle budgets that still need the subcategory. */
+    @Query(
+        """
+        SELECT (SELECT COUNT(*) FROM transactions WHERE subcategoryId = :id)
+             + (SELECT COUNT(*) FROM planned_items WHERE subcategoryId = :id)
+             + (SELECT COUNT(*) FROM fund_profiles WHERE subcategoryId = :id)
+             + (SELECT COUNT(*) FROM cycle_sub_budgets b JOIN budget_cycles c ON c.id = b.cycleId
+                WHERE b.subcategoryId = :id AND c.isClosed = 1)
+        """
+    )
+    suspend fun countSubcategoryReferences(id: String): Int
+
     @Query("DELETE FROM plan_sub_allocations WHERE subcategoryId = :subcategoryId")
     suspend fun deletePlanSubAllocation(subcategoryId: String)
 
-    @Query("DELETE FROM cycle_sub_budgets WHERE subcategoryId = :subcategoryId")
-    suspend fun deleteCycleSubBudget(subcategoryId: String)
+    @Query("DELETE FROM cycle_sub_budgets WHERE cycleId = :cycleId AND subcategoryId = :subcategoryId")
+    suspend fun deleteCycleSubBudget(cycleId: String, subcategoryId: String)
 
     // --- Plan Settings & Allocations ---
     @Query("SELECT * FROM plan_settings WHERE id = 1 LIMIT 1")
@@ -56,16 +83,10 @@ interface ArthlyDao {
     suspend fun insertPlanSettings(settings: PlanSettingsEntity)
 
     @Query("SELECT * FROM plan_category_allocations")
-    fun getPlanCategoryAllocations(): Flow<List<PlanCategoryAllocationEntity>>
-
-    @Query("SELECT * FROM plan_category_allocations")
     suspend fun getPlanCategoryAllocationsDirect(): List<PlanCategoryAllocationEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlanCategoryAllocations(allocations: List<PlanCategoryAllocationEntity>)
-
-    @Query("SELECT * FROM plan_sub_allocations")
-    fun getPlanSubAllocations(): Flow<List<PlanSubAllocationEntity>>
 
     @Query("SELECT * FROM plan_sub_allocations")
     suspend fun getPlanSubAllocationsDirect(): List<PlanSubAllocationEntity>
@@ -80,13 +101,13 @@ interface ArthlyDao {
     @Query("SELECT * FROM budget_cycles WHERE isClosed = 0 ORDER BY startDateMillis DESC LIMIT 1")
     suspend fun getActiveCycleDirect(): BudgetCycleEntity?
 
-    @Query("SELECT * FROM budget_cycles WHERE id = :id LIMIT 1")
-    suspend fun getCycleById(id: String): BudgetCycleEntity?
+    @Query("SELECT * FROM budget_cycles ORDER BY startDateMillis DESC LIMIT 1")
+    suspend fun getLatestCycleDirect(): BudgetCycleEntity?
 
     @Query("SELECT * FROM budget_cycles ORDER BY startDateMillis DESC")
     fun getAllCycles(): Flow<List<BudgetCycleEntity>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert
     suspend fun insertCycle(cycle: BudgetCycleEntity)
 
     @Update
@@ -121,9 +142,6 @@ interface ArthlyDao {
     @Query("SELECT * FROM transactions WHERE cycleId = :cycleId AND isDeleted = 0 ORDER BY dateMillis DESC, createdAtMillis DESC")
     fun getTransactionsForCycle(cycleId: String): Flow<List<TransactionEntity>>
 
-    @Query("SELECT * FROM transactions WHERE isDeleted = 0 ORDER BY dateMillis DESC, createdAtMillis DESC")
-    fun getAllTransactionsFlow(): Flow<List<TransactionEntity>>
-
     @Query("SELECT * FROM transactions WHERE cycleId = :cycleId AND isDeleted = 0 ORDER BY dateMillis DESC, createdAtMillis DESC")
     suspend fun getTransactionsForCycleDirect(cycleId: String): List<TransactionEntity>
 
@@ -136,14 +154,33 @@ interface ArthlyDao {
     @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
     suspend fun getTransactionById(id: String): TransactionEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    /** Includes deleted rows: the (item, due date) pair stays reserved. */
+    @Query("SELECT * FROM transactions WHERE plannedItemId = :plannedItemId AND dueDateMillis = :dueDateMillis LIMIT 1")
+    suspend fun getPlannedInstance(plannedItemId: String, dueDateMillis: Long): TransactionEntity?
+
+    @Query(
+        """
+        SELECT subcategoryId, categoryKeySnapshot AS categoryKey,
+            SUM(CASE
+                WHEN status = 'PAID' AND type IN ('EXPENSE', 'CONTRIBUTION') THEN amountPaise
+                WHEN status = 'PAID' AND type = 'REFUND' THEN -amountPaise
+                ELSE 0 END) AS paidPaise,
+            SUM(CASE WHEN status = 'UNPAID' AND type != 'INCOME' THEN amountPaise ELSE 0 END) AS pendingPaise
+        FROM transactions
+        WHERE cycleId = :cycleId AND isDeleted = 0 AND fundingSourceId IS NULL AND categoryKeySnapshot IS NOT NULL
+        GROUP BY subcategoryId, categoryKeySnapshot
+        """
+    )
+    fun getSpendAggregates(cycleId: String): Flow<List<SpendAggregate>>
+
+    @Insert
     suspend fun insertTransaction(transaction: TransactionEntity)
 
     @Update
     suspend fun updateTransaction(transaction: TransactionEntity)
 
-    @Query("UPDATE transactions SET isDeleted = 1 WHERE id = :id")
-    suspend fun softDeleteTransaction(id: String)
+    @Query("UPDATE transactions SET isDeleted = :isDeleted WHERE id IN (:ids)")
+    suspend fun setTransactionsDeleted(ids: List<String>, isDeleted: Boolean)
 
     // --- Planned Items ---
     @Query("SELECT * FROM planned_items WHERE isActive = 1 ORDER BY dueDayOfMonth ASC")
@@ -152,42 +189,56 @@ interface ArthlyDao {
     @Query("SELECT * FROM planned_items WHERE isActive = 1 ORDER BY dueDayOfMonth ASC")
     suspend fun getAllPlannedItemsDirect(): List<PlannedItemEntity>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert
     suspend fun insertPlannedItem(item: PlannedItemEntity)
 
     @Update
     suspend fun updatePlannedItem(item: PlannedItemEntity)
 
-    @Query("DELETE FROM planned_items WHERE id = :id")
-    suspend fun deletePlannedItem(id: String)
+    /** Bills are retired rather than deleted, so past instances keep their link. */
+    @Query("UPDATE planned_items SET isActive = 0 WHERE id = :id")
+    suspend fun deactivatePlannedItem(id: String)
 
     // --- Fund Profiles ---
-    @Query("SELECT * FROM fund_profiles")
-    fun getAllFunds(): Flow<List<FundProfileEntity>>
+    @Query("SELECT * FROM fund_profiles WHERE isArchived = 0")
+    fun getActiveFunds(): Flow<List<FundProfileEntity>>
 
-    @Query("SELECT * FROM fund_profiles")
-    suspend fun getAllFundsDirect(): List<FundProfileEntity>
+    @Query("SELECT * FROM fund_profiles WHERE isArchived = 0")
+    suspend fun getActiveFundsDirect(): List<FundProfileEntity>
 
     @Query("SELECT * FROM fund_profiles WHERE id = :id LIMIT 1")
     suspend fun getFundById(id: String): FundProfileEntity?
 
-    @Query("SELECT * FROM fund_profiles WHERE subcategoryId = :subcategoryId LIMIT 1")
+    @Query("SELECT * FROM fund_profiles WHERE subcategoryId = :subcategoryId AND isArchived = 0 LIMIT 1")
     suspend fun getFundBySubcategory(subcategoryId: String): FundProfileEntity?
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertFund(fund: FundProfileEntity)
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertFunds(funds: List<FundProfileEntity>)
 
     @Update
     suspend fun updateFund(fund: FundProfileEntity)
 
+    @Query("SELECT COUNT(*) FROM transactions WHERE fundId = :id OR fundingSourceId = :id")
+    suspend fun countFundReferences(id: String): Int
+
     @Query("DELETE FROM fund_profiles WHERE id = :id")
     suspend fun deleteFund(id: String)
 
-    @Query("UPDATE fund_profiles SET currentBalancePaise = currentBalancePaise + :deltaPaise WHERE id = :id")
-    suspend fun updateFundBalance(id: String, deltaPaise: Long)
+    @Query(
+        """
+        SELECT f.id AS id, f.openingBalancePaise + COALESCE(SUM(CASE
+            WHEN t.fundingSourceId = f.id AND t.type = 'EXPENSE' THEN -t.amountPaise
+            WHEN t.fundingSourceId = f.id AND t.type = 'REFUND' THEN t.amountPaise
+            WHEN t.fundId = f.id AND t.type = 'CONTRIBUTION' THEN t.amountPaise
+            WHEN t.fundId = f.id AND t.type = 'WITHDRAWAL' THEN -t.amountPaise
+            ELSE 0 END), 0) AS balancePaise
+        FROM fund_profiles f
+        LEFT JOIN transactions t
+            ON (t.fundId = f.id OR t.fundingSourceId = f.id) AND t.isDeleted = 0 AND t.status = 'PAID'
+        GROUP BY f.id
+        """
+    )
+    fun getFundBalances(): Flow<List<LedgerBalance>>
 
     // --- Accounts ---
     @Query("SELECT * FROM accounts")
@@ -196,22 +247,26 @@ interface ArthlyDao {
     @Query("SELECT * FROM accounts")
     suspend fun getAllAccountsDirect(): List<AccountEntity>
 
-    @Query("SELECT * FROM accounts WHERE id = :id LIMIT 1")
-    suspend fun getAccountById(id: String): AccountEntity?
-
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertAccount(account: AccountEntity)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertAccounts(accounts: List<AccountEntity>)
-
-    @Query("UPDATE accounts SET balancePaise = balancePaise + :deltaPaise WHERE id = :id")
-    suspend fun updateAccountBalance(id: String, deltaPaise: Long)
+    /** A fund-funded expense or refund moves the fund only, not the account. */
+    @Query(
+        """
+        SELECT a.id AS id, a.openingBalancePaise + COALESCE(SUM(CASE
+            WHEN t.type IN ('INCOME', 'WITHDRAWAL') THEN t.amountPaise
+            WHEN t.type = 'CONTRIBUTION' THEN -t.amountPaise
+            WHEN t.type = 'REFUND' AND t.fundingSourceId IS NULL THEN t.amountPaise
+            WHEN t.type = 'EXPENSE' AND t.fundingSourceId IS NULL THEN -t.amountPaise
+            ELSE 0 END), 0) AS balancePaise
+        FROM accounts a
+        LEFT JOIN transactions t ON t.accountId = a.id AND t.isDeleted = 0 AND t.status = 'PAID'
+        GROUP BY a.id
+        """
+    )
+    fun getAccountBalances(): Flow<List<LedgerBalance>>
 
     // --- Adjustments ---
-    @Query("SELECT * FROM adjustments WHERE cycleId = :cycleId ORDER BY timestampMillis DESC")
-    fun getAdjustmentsForCycle(cycleId: String): Flow<List<AdjustmentEntity>>
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertAdjustment(adjustment: AdjustmentEntity)
 }

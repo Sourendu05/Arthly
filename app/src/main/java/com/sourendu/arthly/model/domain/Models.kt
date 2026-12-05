@@ -1,7 +1,5 @@
 package com.sourendu.arthly.model.domain
 
-import java.util.UUID
-
 /**
  * Five fixed categories seeded once with stable keys.
  */
@@ -83,6 +81,13 @@ enum class TransactionStatus {
     PAID,    // Actual completed transaction
     UNPAID,  // Planned/pending transaction (reserves budget)
     SKIPPED  // Released for this cycle
+}
+
+/** What created a ledger row. SALARY and PLANNED rows are owned by the app and can't be deleted by hand. */
+enum class TransactionKind {
+    USER,
+    SALARY,
+    PLANNED
 }
 
 enum class AccountType {
@@ -188,9 +193,10 @@ data class TransactionItem(
     val status: TransactionStatus,
     val amountPaise: Long,
     val dateMillis: Long,
-    val subcategoryId: String,
+    val subcategoryId: String?,
     val subcategoryName: String,
-    val categoryKey: CategoryKey,
+    /** Null for salary income, which belongs to no spending category. */
+    val categoryKey: CategoryKey?,
     val accountId: String,
     val accountName: String,
     val fundingSourceId: String?,

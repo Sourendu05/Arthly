@@ -24,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
@@ -86,6 +87,28 @@ fun TransactionsScreen(
 
     var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     val isSelectionMode = selectedIds.isNotEmpty()
+    var confirmDelete by remember { mutableStateOf(false) }
+
+    if (confirmDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmDelete = false },
+            title = { Text(if (selectedIds.size == 1) "Delete transaction?" else "Delete ${selectedIds.size} transactions?") },
+            text = { Text("Salary and bill entries are kept.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val toDelete = sortedTransactions.filter { it.id in selectedIds }
+                        confirmDelete = false
+                        selectedIds = emptySet()
+                        onDeleteTransactions(toDelete)
+                    }
+                ) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDelete = false }) { Text("Cancel") }
+            }
+        )
+    }
 
     Column(
         modifier = modifier
@@ -140,13 +163,7 @@ fun TransactionsScreen(
                             Text(if (selectedIds.size == sortedTransactions.size) "Deselect All" else "Select All")
                         }
 
-                        IconButton(
-                            onClick = {
-                                val toDelete = sortedTransactions.filter { it.id in selectedIds }
-                                selectedIds = emptySet()
-                                onDeleteTransactions(toDelete)
-                            }
-                        ) {
+                        IconButton(onClick = { confirmDelete = true }) {
                             Icon(
                                 imageVector = Icons.Default.DeleteOutline,
                                 contentDescription = "Delete selected",
@@ -313,7 +330,7 @@ private fun SelectableTransactionRow(
         val sdf = SimpleDateFormat("dd MMM, hh:mm a", Locale.getDefault())
         sdf.format(Date(item.dateMillis))
     }
-    val catColor = getCategoryColor(item.categoryKey)
+    val catColor = item.categoryKey?.let { getCategoryColor(it) } ?: SoftSuccess
 
     Card(
         modifier = Modifier
@@ -367,7 +384,8 @@ private fun SelectableTransactionRow(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${item.categoryKey.displayName} • ${item.subcategoryName} • $dateStr",
+                        text = listOfNotNull(item.categoryKey?.displayName, item.subcategoryName, dateStr)
+                            .joinToString(" • "),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,

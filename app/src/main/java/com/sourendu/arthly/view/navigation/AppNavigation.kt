@@ -88,7 +88,7 @@ fun AppNavigation(viewModel: ArthlyViewModel = hiltViewModel()) {
                 duration = SnackbarDuration.Short
             )
             if (result == SnackbarResult.ActionPerformed) {
-                viewModel.undoDeleteTransaction()
+                viewModel.undoDelete()
             }
         }
     }
@@ -203,11 +203,7 @@ fun AppNavigation(viewModel: ArthlyViewModel = hiltViewModel()) {
                 HomeScreen(
                     dashboardState = dashboardState,
                     onCreditSalary = { amount, contributions ->
-                        viewModel.creditSalary(amount)
-                        contributions.forEach { (fundId, suggestedAmount) ->
-                            val defaultAccount = accounts.firstOrNull()?.id ?: "acc_bank"
-                            viewModel.recordContribution(fundId, suggestedAmount, defaultAccount)
-                        }
+                        viewModel.creditSalary(amount, contributions)
                     },
                     onMarkBillPaid = { billId ->
                         viewModel.markBillPaid(billId)
@@ -288,7 +284,7 @@ fun AppNavigation(viewModel: ArthlyViewModel = hiltViewModel()) {
                     onSearchQueryChange = { viewModel.setSearchQuery(it) },
                     selectedCategory = selectedCatFilter,
                     onCategoryFilterChange = { viewModel.setFilterCategory(it) },
-                    onDeleteTransactions = { viewModel.deleteMultipleTransactions(it) }
+                    onDeleteTransactions = { viewModel.deleteTransactions(it) }
                 )
             }
         }

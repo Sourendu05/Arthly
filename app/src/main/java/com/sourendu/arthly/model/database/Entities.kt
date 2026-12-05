@@ -1,6 +1,8 @@
 package com.sourendu.arthly.model.database
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
@@ -42,7 +44,12 @@ data class PlanCategoryAllocationEntity(
     val value: Long   // basis points (0-10000) or paise
 )
 
-@Entity(tableName = "plan_sub_allocations")
+@Entity(
+    tableName = "plan_sub_allocations",
+    foreignKeys = [
+        ForeignKey(entity = SubcategoryEntity::class, parentColumns = ["id"], childColumns = ["subcategoryId"])
+    ]
+)
 data class PlanSubAllocationEntity(
     @PrimaryKey val subcategoryId: String,
     val categoryKey: String,
@@ -66,7 +73,10 @@ data class BudgetCycleEntity(
 
 @Entity(
     tableName = "cycle_category_budgets",
-    indices = [Index(value = ["cycleId", "categoryKey"], unique = true)]
+    indices = [Index(value = ["cycleId", "categoryKey"], unique = true)],
+    foreignKeys = [
+        ForeignKey(entity = BudgetCycleEntity::class, parentColumns = ["id"], childColumns = ["cycleId"])
+    ]
 )
 data class CycleCategoryBudgetEntity(
     @PrimaryKey val id: String,
@@ -77,7 +87,14 @@ data class CycleCategoryBudgetEntity(
 
 @Entity(
     tableName = "cycle_sub_budgets",
-    indices = [Index(value = ["cycleId", "subcategoryId"], unique = true)]
+    indices = [
+        Index(value = ["cycleId", "subcategoryId"], unique = true),
+        Index(value = ["subcategoryId"])
+    ],
+    foreignKeys = [
+        ForeignKey(entity = BudgetCycleEntity::class, parentColumns = ["id"], childColumns = ["cycleId"]),
+        ForeignKey(entity = SubcategoryEntity::class, parentColumns = ["id"], childColumns = ["subcategoryId"])
+    ]
 )
 data class CycleSubBudgetEntity(
     @PrimaryKey val id: String,
@@ -95,7 +112,19 @@ data class CycleSubBudgetEntity(
     indices = [
         Index(value = ["cycleId"]),
         Index(value = ["subcategoryId"]),
-        Index(value = ["dateMillis"])
+        Index(value = ["dateMillis"]),
+        Index(value = ["accountId"]),
+        Index(value = ["fundId"]),
+        Index(value = ["fundingSourceId"]),
+        Index(value = ["plannedItemId", "dueDateMillis"], unique = true)
+    ],
+    foreignKeys = [
+        ForeignKey(entity = BudgetCycleEntity::class, parentColumns = ["id"], childColumns = ["cycleId"]),
+        ForeignKey(entity = SubcategoryEntity::class, parentColumns = ["id"], childColumns = ["subcategoryId"]),
+        ForeignKey(entity = AccountEntity::class, parentColumns = ["id"], childColumns = ["accountId"]),
+        ForeignKey(entity = PlannedItemEntity::class, parentColumns = ["id"], childColumns = ["plannedItemId"]),
+        ForeignKey(entity = FundProfileEntity::class, parentColumns = ["id"], childColumns = ["fundId"]),
+        ForeignKey(entity = FundProfileEntity::class, parentColumns = ["id"], childColumns = ["fundingSourceId"])
     ]
 )
 data class TransactionEntity(
@@ -105,18 +134,30 @@ data class TransactionEntity(
     val status: String, // PAID, UNPAID, SKIPPED
     val amountPaise: Long,
     val dateMillis: Long,
-    val subcategoryId: String,
-    val categoryKeySnapshot: String,
+    /** Null only for salary income. */
+    val subcategoryId: String?,
+    val categoryKeySnapshot: String?,
     val accountId: String,
+    /** Fund that pays for this expense (or receives its refund), instead of the monthly budget. */
     val fundingSourceId: String? = null,
     val plannedItemId: String? = null,
     val dueDateMillis: Long? = null,
     val note: String = "",
     val isDeleted: Boolean = false,
-    val createdAtMillis: Long = System.currentTimeMillis()
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    /** Fund moved by a CONTRIBUTION or WITHDRAWAL. */
+    val fundId: String? = null,
+    @ColumnInfo(defaultValue = "USER")
+    val kind: String = "USER"
 )
 
-@Entity(tableName = "planned_items")
+@Entity(
+    tableName = "planned_items",
+    indices = [Index(value = ["subcategoryId"])],
+    foreignKeys = [
+        ForeignKey(entity = SubcategoryEntity::class, parentColumns = ["id"], childColumns = ["subcategoryId"])
+    ]
+)
 data class PlannedItemEntity(
     @PrimaryKey val id: String,
     val name: String,
@@ -128,27 +169,43 @@ data class PlannedItemEntity(
     val isActive: Boolean = true
 )
 
-@Entity(tableName = "fund_profiles")
+@Entity(
+    tableName = "fund_profiles",
+    indices = [Index(value = ["subcategoryId"])],
+    foreignKeys = [
+        ForeignKey(entity = SubcategoryEntity::class, parentColumns = ["id"], childColumns = ["subcategoryId"])
+    ]
+)
 data class FundProfileEntity(
     @PrimaryKey val id: String,
     val subcategoryId: String,
     val name: String,
     val categoryKey: String,
     val monthlyContributionPaise: Long = 0L,
-    val currentBalancePaise: Long = 0L,
+    /** Balance before the first ledger row. The current balance is always derived. */
+    val openingBalancePaise: Long = 0L,
     val targetAmountPaise: Long? = null,
-    val targetDateMillis: Long? = null
+    val targetDateMillis: Long? = null,
+    @ColumnInfo(defaultValue = "0")
+    val isArchived: Boolean = false
 )
 
 @Entity(tableName = "accounts")
 data class AccountEntity(
     @PrimaryKey val id: String,
     val name: String,
-    val type: String, // CASH, BANK_ACCOUNT, CREDIT_CARD
-    val balancePaise: Long = 0L
+    val type: String, // CASH, UPI, BANK_ACCOUNT
+    /** Balance before the first ledger row. The current balance is always derived. */
+    val openingBalancePaise: Long = 0L
 )
 
-@Entity(tableName = "adjustments")
+@Entity(
+    tableName = "adjustments",
+    indices = [Index(value = ["cycleId"])],
+    foreignKeys = [
+        ForeignKey(entity = BudgetCycleEntity::class, parentColumns = ["id"], childColumns = ["cycleId"])
+    ]
+)
 data class AdjustmentEntity(
     @PrimaryKey val id: String,
     val cycleId: String,

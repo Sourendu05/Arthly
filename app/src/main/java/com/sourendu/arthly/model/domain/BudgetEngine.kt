@@ -30,8 +30,11 @@ object BudgetEngine {
             RemainderEntry(index, floorPaise, remainder)
         }
 
+        // The parts must sum to their own share of the total, which is less than the whole
+        // total when the basis points don't add up to 100%.
+        val targetPaise = totalPaise * totalBps / TOTAL_BPS
         val allocatedSum = entries.sumOf { it.floorPaise }
-        val leftoverPaise = (totalPaise - allocatedSum).toInt()
+        val leftoverPaise = (targetPaise - allocatedSum).toInt()
 
         // Sort by remainder descending, then original index
         val sortedByRemainder = entries.sortedWith(

@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.sourendu.arthly.model.database.AccountEntity
 import com.sourendu.arthly.model.domain.AccountType
 import com.sourendu.arthly.model.domain.BillItem
+import com.sourendu.arthly.model.domain.BudgetRuleException
 import com.sourendu.arthly.model.domain.CategoryKey
 import com.sourendu.arthly.model.domain.CycleDashboardState
 import com.sourendu.arthly.model.domain.FundSummary
@@ -85,7 +86,7 @@ class ArthlyViewModel @Inject constructor(
             val matchesQuery = query.isBlank() ||
                     tx.note.contains(query, ignoreCase = true) ||
                     tx.subcategoryName.contains(query, ignoreCase = true) ||
-                    tx.categoryKey.displayName.contains(query, ignoreCase = true)
+                    tx.categoryKey?.displayName?.contains(query, ignoreCase = true) == true
             val matchesCat = cat == null || tx.categoryKey == cat
             val matchesType = type == null || tx.type == type
             matchesQuery && matchesCat && matchesType
@@ -95,7 +96,18 @@ class ArthlyViewModel @Inject constructor(
     private val _snackbarMessage = MutableSharedFlow<String>()
     val snackbarMessage = _snackbarMessage.asSharedFlow()
 
-    private var lastDeletedTx: TransactionItem? = null
+    private var lastDeletedIds: Set<String> = emptySet()
+
+    /** Runs a write and tells the user why it was rejected instead of crashing. */
+    private fun launchReporting(action: suspend () -> Unit) {
+        viewModelScope.launch {
+            try {
+                action()
+            } catch (e: BudgetRuleException) {
+                _snackbarMessage.emit(e.message.orEmpty())
+            }
+        }
+    }
 
     fun setSearchQuery(query: String) {
         _searchQuery.value = query
@@ -114,15 +126,18 @@ class ArthlyViewModel @Inject constructor(
         salaryDay: Int,
         customCategorySplitsBps: Map<CategoryKey, Int>? = null
     ) {
-        viewModelScope.launch {
+        launchReporting {
             repo.completeOnboarding(monthlySalaryPaise, salaryDay, customCategorySplitsBps)
             _snackbarMessage.emit("Welcome to Arthly! First salary cycle started.")
         }
     }
 
-    fun creditSalary(amountPaise: Long) {
-        viewModelScope.launch {
+    /** Contributions are only recorded once the new cycle exists. */
+    fun creditSalary(amountPaise: Long, contributions: List<Pair<String, Long>> = emptyList()) {
+        launchReporting {
             repo.creditSalary(amountPaise)
+            val accountId = accounts.value.firstOrNull()?.id ?: "acc_bank"
+            contributions.forEach { (fundId, amount) -> repo.recordContribution(fundId, amount, accountId) }
             _snackbarMessage.emit("Salary credited! New cycle created.")
         }
     }
@@ -158,36 +173,26 @@ class ArthlyViewModel @Inject constructor(
         }
     }
 
-    fun deleteTransaction(item: TransactionItem) {
-        viewModelScope.launch {
-            lastDeletedTx = item
-            repo.deleteTransaction(item.id)
-            _snackbarMessage.emit("Transaction deleted. Tap undo to restore.")
-        }
-    }
-
-    fun deleteMultipleTransactions(items: List<TransactionItem>) {
-        viewModelScope.launch {
-            repo.deleteMultipleTransactions(items.map { it.id }.toSet())
-            _snackbarMessage.emit("${items.size} transactions deleted.")
-        }
-    }
-
-    fun undoDeleteTransaction() {
-        val tx = lastDeletedTx ?: return
-        viewModelScope.launch {
-            repo.addTransaction(
-                type = tx.type,
-                amountPaise = tx.amountPaise,
-                subcategoryId = tx.subcategoryId,
-                accountId = tx.accountId,
-                status = tx.status,
-                dateMillis = tx.dateMillis,
-                note = tx.note,
-                fundingSourceId = tx.fundingSourceId
+    fun deleteTransactions(items: List<TransactionItem>) {
+        launchReporting {
+            val deleted = repo.deleteTransactions(items.map { it.id }.toSet())
+            lastDeletedIds = deleted
+            val kept = items.size - deleted.size
+            val keptNote = if (kept > 0) " $kept salary or bill entries were kept." else ""
+            _snackbarMessage.emit(
+                if (deleted.isEmpty()) "Salary and bill entries can't be deleted here."
+                else "${deleted.size} deleted.$keptNote Tap undo to restore."
             )
-            lastDeletedTx = null
-            _snackbarMessage.emit("Transaction restored.")
+        }
+    }
+
+    fun undoDelete() {
+        val ids = lastDeletedIds
+        if (ids.isEmpty()) return
+        lastDeletedIds = emptySet()
+        launchReporting {
+            repo.restoreTransactions(ids)
+            _snackbarMessage.emit("Restored.")
         }
     }
 
@@ -208,7 +213,7 @@ class ArthlyViewModel @Inject constructor(
     }
 
     fun skipBill(billId: String) {
-        viewModelScope.launch {
+        launchReporting {
             repo.skipBill(billId)
             _snackbarMessage.emit("Bill skipped for this cycle.")
         }
@@ -221,7 +226,7 @@ class ArthlyViewModel @Inject constructor(
         dueDayOfMonth: Int,
         isAutoDebit: Boolean
     ) {
-        viewModelScope.launch {
+        launchReporting {
             repo.addPlannedItem(name, amountPaise, subcategoryId, dueDayOfMonth, isAutoDebit)
             _snackbarMessage.emit("Planned bill added.")
         }
@@ -235,21 +240,21 @@ class ArthlyViewModel @Inject constructor(
         dueDayOfMonth: Int,
         isAutoDebit: Boolean
     ) {
-        viewModelScope.launch {
+        launchReporting {
             repo.updatePlannedItem(id, name, amountPaise, subcategoryId, dueDayOfMonth, isAutoDebit)
             _snackbarMessage.emit("Planned bill updated.")
         }
     }
 
     fun markBillPaid(billId: String, paidAmountPaise: Long? = null, accountId: String? = null) {
-        viewModelScope.launch {
+        launchReporting {
             repo.markBillPaid(billId, paidAmountPaise, accountId)
             _snackbarMessage.emit("Bill marked as paid.")
         }
     }
 
     fun markBillUnpaid(billId: String) {
-        viewModelScope.launch {
+        launchReporting {
             repo.markBillUnpaid(billId)
             _snackbarMessage.emit("Bill marked as unpaid.")
         }
@@ -368,21 +373,21 @@ class ArthlyViewModel @Inject constructor(
     }
 
     fun removeGoalOrReserve(fundId: String) {
-        viewModelScope.launch {
+        launchReporting {
             repo.removeGoalOrReserve(fundId)
             _snackbarMessage.emit("Goal / Reserve removed.")
         }
     }
 
     fun markGoalPaid(fundId: String) {
-        viewModelScope.launch {
+        launchReporting {
             repo.markGoalPaid(fundId)
             _snackbarMessage.emit("Goal contribution marked as paid.")
         }
     }
 
     fun markGoalUnpaid(fundId: String) {
-        viewModelScope.launch {
+        launchReporting {
             repo.markGoalUnpaid(fundId)
             _snackbarMessage.emit("Goal contribution reverted.")
         }
@@ -400,21 +405,21 @@ class ArthlyViewModel @Inject constructor(
     }
 
     fun deletePlannedItem(billId: String) {
-        viewModelScope.launch {
+        launchReporting {
             repo.deletePlannedItem(billId)
             _snackbarMessage.emit("Planned item removed.")
         }
     }
 
     fun recordContribution(fundId: String, amountPaise: Long, accountId: String) {
-        viewModelScope.launch {
+        launchReporting {
             repo.recordContribution(fundId, amountPaise, accountId)
             _snackbarMessage.emit("Contribution saved to fund.")
         }
     }
 
     fun recordWithdrawal(fundId: String, amountPaise: Long, accountId: String, reason: String) {
-        viewModelScope.launch {
+        launchReporting {
             repo.recordWithdrawal(fundId, amountPaise, accountId, reason)
             _snackbarMessage.emit("Withdrawal recorded.")
         }

@@ -39,7 +39,10 @@ interface ArthlyRepository {
         plannedItemId: String? = null
     ): String
     suspend fun deleteTransaction(id: String)
-    suspend fun deleteMultipleTransactions(ids: Set<String>)
+
+    /** Soft-deletes the user's own rows and returns their ids. Salary and bill rows are left alone. */
+    suspend fun deleteTransactions(ids: Set<String>): Set<String>
+    suspend fun restoreTransactions(ids: Set<String>)
 
     suspend fun moveMoney(
         fromSubcategoryId: String,
