@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Room
 import com.sourendu.arthly.model.database.ArthlyDao
 import com.sourendu.arthly.model.database.ArthlyDatabase
+import com.sourendu.arthly.model.database.Migrations
+import com.sourendu.arthly.model.domain.TimeProvider
 import com.sourendu.arthly.model.repository.ArthlyRepository
 import com.sourendu.arthly.model.repository.ArthlyRepositoryImpl
 import dagger.Binds
@@ -34,7 +36,9 @@ object DatabaseModule {
             ArthlyDatabase::class.java,
             "arthly_database.db"
         )
-            .fallbackToDestructiveMigration(dropAllTables = true)
+            .addMigrations(*Migrations.ALL)
+            // Version 1 predates schema export and was never released; every later version migrates.
+            .fallbackToDestructiveMigrationFrom(dropAllTables = true, 1)
             .build()
     }
 
@@ -42,4 +46,8 @@ object DatabaseModule {
     fun provideDao(database: ArthlyDatabase): ArthlyDao {
         return database.dao()
     }
+
+    @Provides
+    @Singleton
+    fun provideTimeProvider(): TimeProvider = TimeProvider { System.currentTimeMillis() }
 }

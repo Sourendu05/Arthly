@@ -22,7 +22,8 @@ interface ArthlyRepository {
     )
 
     fun getActiveCycleDashboard(): Flow<CycleDashboardState?>
-    suspend fun creditSalary(amountPaise: Long, dateMillis: Long = System.currentTimeMillis()): String
+    /** [dateMillis] defaults to now. */
+    suspend fun creditSalary(amountPaise: Long, dateMillis: Long? = null): String
     suspend fun closeCurrentCycle()
 
     fun getAllTransactions(): Flow<List<TransactionItem>>
@@ -32,7 +33,7 @@ interface ArthlyRepository {
         subcategoryId: String,
         accountId: String,
         status: TransactionStatus = TransactionStatus.PAID,
-        dateMillis: Long = System.currentTimeMillis(),
+        dateMillis: Long? = null,
         note: String = "",
         fundingSourceId: String? = null,
         plannedItemId: String? = null

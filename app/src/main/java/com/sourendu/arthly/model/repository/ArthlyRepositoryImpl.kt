@@ -27,6 +27,7 @@ import com.sourendu.arthly.model.domain.Money
 import com.sourendu.arthly.model.domain.PaceStatus
 import com.sourendu.arthly.model.domain.RolloverPolicy
 import com.sourendu.arthly.model.domain.SubcategorySummary
+import com.sourendu.arthly.model.domain.TimeProvider
 import com.sourendu.arthly.model.domain.TransactionItem
 import com.sourendu.arthly.model.domain.TransactionStatus
 import com.sourendu.arthly.model.domain.TransactionType
@@ -45,7 +46,8 @@ import kotlin.math.max
 
 @Singleton
 class ArthlyRepositoryImpl @Inject constructor(
-    private val dao: ArthlyDao
+    private val dao: ArthlyDao,
+    private val time: TimeProvider
 ) : ArthlyRepository {
 
     override fun isSetupCompleted(): Flow<Boolean> {
@@ -155,7 +157,8 @@ class ArthlyRepositoryImpl @Inject constructor(
         creditSalary(monthlySalaryPaise)
     }
 
-    override suspend fun creditSalary(amountPaise: Long, dateMillis: Long): String {
+    override suspend fun creditSalary(amountPaise: Long, dateMillis: Long?): String {
+        val creditDateMillis = dateMillis ?: time.nowMillis()
         ensureSeeded()
         val planSettings = dao.getPlanSettingsDirect() ?: PlanSettingsEntity(
             monthlySalaryPaise = amountPaise,
@@ -167,10 +170,10 @@ class ArthlyRepositoryImpl @Inject constructor(
         closeCurrentCycle()
 
         // Calculate cycle window
-        val cal = Calendar.getInstance().apply { timeInMillis = dateMillis }
+        val cal = Calendar.getInstance().apply { timeInMillis = creditDateMillis }
         val cycleStart = cal.timeInMillis
         val cycleCal = Calendar.getInstance().apply {
-            timeInMillis = dateMillis
+            timeInMillis = creditDateMillis
             add(Calendar.MONTH, 1)
         }
         val cycleEnd = cycleCal.timeInMillis
@@ -282,7 +285,8 @@ class ArthlyRepositoryImpl @Inject constructor(
                 accountId = primaryAccount?.id ?: "acc_bank",
                 plannedItemId = item.id,
                 dueDateMillis = dueCal.timeInMillis,
-                note = item.name
+                note = item.name,
+                createdAtMillis = time.nowMillis()
             )
             dao.insertTransaction(tx)
         }
@@ -294,11 +298,12 @@ class ArthlyRepositoryImpl @Inject constructor(
             type = TransactionType.INCOME.name,
             status = TransactionStatus.PAID.name,
             amountPaise = amountPaise,
-            dateMillis = dateMillis,
+            dateMillis = creditDateMillis,
             subcategoryId = allSubs.firstOrNull { it.isGeneral && it.categoryKey == CategoryKey.ESSENTIALS.name }?.id ?: allSubs.first().id,
             categoryKeySnapshot = CategoryKey.ESSENTIALS.name,
             accountId = primaryAccount?.id ?: "acc_bank",
-            note = "Monthly Salary Credit"
+            note = "Monthly Salary Credit",
+            createdAtMillis = time.nowMillis()
         )
         dao.insertTransaction(incomeTx)
 
@@ -310,7 +315,7 @@ class ArthlyRepositoryImpl @Inject constructor(
         dao.updateCycle(
             activeCycle.copy(
                 isClosed = true,
-                closedAtMillis = System.currentTimeMillis()
+                closedAtMillis = time.nowMillis()
             )
         )
     }
@@ -401,7 +406,7 @@ class ArthlyRepositoryImpl @Inject constructor(
             val totalSpendAvailable = spendCategories.sumOf { it.totalAvailablePaise }
             val totalSpendPaid = spendCategories.sumOf { it.paidPaise }
 
-            val now = System.currentTimeMillis()
+            val now = time.nowMillis()
             val totalDurationMs = max(1L, activeCycle.endDateMillis - activeCycle.startDateMillis)
             val totalDays = (totalDurationMs / (1000 * 60 * 60 * 24)).toInt().coerceAtLeast(1)
             val remainingMs = max(0L, activeCycle.endDateMillis - now)
@@ -557,7 +562,7 @@ class ArthlyRepositoryImpl @Inject constructor(
         subcategoryId: String,
         accountId: String,
         status: TransactionStatus,
-        dateMillis: Long,
+        dateMillis: Long?,
         note: String,
         fundingSourceId: String?,
         plannedItemId: String?
@@ -579,13 +584,14 @@ class ArthlyRepositoryImpl @Inject constructor(
             type = type.name,
             status = status.name,
             amountPaise = amountPaise,
-            dateMillis = dateMillis,
+            dateMillis = dateMillis ?: time.nowMillis(),
             subcategoryId = subcategoryId,
             categoryKeySnapshot = catKey,
             accountId = accountId,
             fundingSourceId = fundingSourceId,
             plannedItemId = plannedItemId,
-            note = note
+            note = note,
+            createdAtMillis = time.nowMillis()
         )
         dao.insertTransaction(tx)
 
@@ -661,7 +667,8 @@ class ArthlyRepositoryImpl @Inject constructor(
             fromSubcategoryId = fromSubcategoryId,
             toSubcategoryId = toSubcategoryId,
             amountPaise = amountPaise,
-            reason = reason
+            reason = reason,
+            timestampMillis = time.nowMillis()
         )
         dao.insertAdjustment(adjustment)
     }
@@ -677,7 +684,7 @@ class ArthlyRepositoryImpl @Inject constructor(
                 val catKey = sub?.let { CategoryKey.fromKey(it.categoryKey) } ?: CategoryKey.COMMITMENTS
                 val linkedTx = txs.firstOrNull { it.plannedItemId == item.id }
                 val isPaid = linkedTx?.status == TransactionStatus.PAID.name
-                val now = System.currentTimeMillis()
+                val now = time.nowMillis()
                 val isOverdue = !isPaid && (linkedTx?.dueDateMillis ?: now) < now
 
                 BillItem(
@@ -740,7 +747,8 @@ class ArthlyRepositoryImpl @Inject constructor(
                 accountId = primaryAccount?.id ?: "acc_bank",
                 plannedItemId = id,
                 dueDateMillis = dueCal.timeInMillis,
-                note = name
+                note = name,
+                createdAtMillis = time.nowMillis()
             )
             dao.insertTransaction(tx)
         }
@@ -799,7 +807,7 @@ class ArthlyRepositoryImpl @Inject constructor(
                 status = TransactionStatus.PAID.name,
                 amountPaise = finalAmount,
                 accountId = finalAccount,
-                dateMillis = System.currentTimeMillis()
+                dateMillis = time.nowMillis()
             )
         )
         dao.updateAccountBalance(finalAccount, -finalAmount)

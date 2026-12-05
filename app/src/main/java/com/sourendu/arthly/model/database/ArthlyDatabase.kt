@@ -20,7 +20,7 @@ import androidx.room.RoomDatabase
         AdjustmentEntity::class
     ],
     version = 2,
-    exportSchema = false
+    exportSchema = true
 )
 abstract class ArthlyDatabase : RoomDatabase() {
     abstract fun dao(): ArthlyDao
