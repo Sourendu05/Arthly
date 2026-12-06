@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.sourendu.arthly.model.domain.CategoryKey
 import com.sourendu.arthly.model.domain.CategorySummary
 import com.sourendu.arthly.model.domain.CycleDashboardState
+import com.sourendu.arthly.model.domain.PlanSummary
 import com.sourendu.arthly.model.domain.toFormattedRupees
 import com.sourendu.arthly.ui.theme.SoftOverspend
 import com.sourendu.arthly.ui.theme.getCategoryColor
@@ -54,13 +55,16 @@ import com.sourendu.arthly.view.components.EditPlanSplitsDialog
 @Composable
 fun BudgetScreen(
     dashboardState: CycleDashboardState?,
+    plan: PlanSummary?,
     onRemoveSubcategory: (subcategoryId: String) -> Unit,
-    onUpdatePlanSplits: (Map<CategoryKey, Int>) -> Unit,
+    onUpdatePlanSplits: (splitsBps: Map<CategoryKey, Int>, applyNow: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
     if (dashboardState == null) return
 
     var showEditSplitsDialog by remember { mutableStateOf(false) }
+    // Saving a plan for the next salary changes nothing here, so say so instead of looking broken.
+    var planAppliesNext by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -105,6 +109,20 @@ fun BudgetScreen(
             }
         }
 
+        if (planAppliesNext) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = "Your new split is saved. It applies from your next salary.",
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                )
+            }
+        }
+
         // List of 5 Buckets
         Column(
             modifier = Modifier
@@ -124,16 +142,14 @@ fun BudgetScreen(
     }
 
     if (showEditSplitsDialog) {
-        val currentSplits = dashboardState.categories.associate {
-            val total = if (dashboardState.salaryIncomePaise > 0) dashboardState.salaryIncomePaise else 1L
-            val bps = ((it.allocatedPaise.toDouble() / total) * 10000).toInt()
-            it.key to bps
-        }
+        // The saved plan is the source of truth, so decimal shares survive a round trip.
+        val currentSplits = plan?.splitsBps ?: CategoryKey.entries.associateWith { it.defaultSplitBps }
         EditPlanSplitsDialog(
             initialSplitsBps = currentSplits,
             onDismiss = { showEditSplitsDialog = false },
-            onSaveSplits = { newSplits ->
-                onUpdatePlanSplits(newSplits)
+            onSaveSplits = { newSplits, applyNow ->
+                planAppliesNext = !applyNow
+                onUpdatePlanSplits(newSplits, applyNow)
                 showEditSplitsDialog = false
             }
         )

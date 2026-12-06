@@ -53,6 +53,7 @@ class MigrationTest {
             .addMigrations(*Migrations.ALL)
             .build()
         try {
+            assertThat(db.openHelper.writableDatabase.identityHash()).isEqualTo(V4_HASH)
             val dao = db.dao()
             val txs = dao.getAllTransactionsDirect().associateBy { it.id }
             val subs = dao.getAllSubcategoriesDirect().associateBy { it.id }
@@ -89,6 +90,36 @@ class MigrationTest {
             assertThat(budgets.getValue("gen_ess")).isEqualTo(1_000L + 300L)
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun version3Database_gainsTheCreditLinkColumns() = runTest {
+        val dbPath = context.getDatabasePath("migration-v3.db").absolutePath
+
+        helper.createDatabase(dbPath, 3).apply {
+            assertThat(identityHash()).isEqualTo(V3_HASH)
+            execSQL("INSERT INTO accounts VALUES ('acc_bank', 'Bank Account', 'BANK_ACCOUNT', 0)")
+            execSQL("INSERT INTO budget_cycles VALUES ('c1', 'Dec', 1, 2, 5000000, 0, 0, NULL)")
+            execSQL("INSERT INTO subcategories VALUES ('s1', 'ESSENTIALS', 'Rent', 0, 1, 1, 0)")
+            execSQL(
+                "INSERT INTO transactions (id, cycleId, type, status, amountPaise, dateMillis, subcategoryId, " +
+                    "categoryKeySnapshot, accountId, note, isDeleted, createdAtMillis, kind) " +
+                    "VALUES ('t1', 'c1', 'EXPENSE', 'PAID', 100, 1, 's1', 'ESSENTIALS', 'acc_bank', '', 0, 1, 'USER')"
+            )
+            close()
+        }
+
+        val migrated = helper.runMigrationsAndValidate(dbPath, 4, true, *Migrations.ALL)
+        try {
+            assertThat(migrated.identityHash()).isEqualTo(V4_HASH)
+            assertThat(migrated.count("SELECT COUNT(*) FROM transactions WHERE id = 't1' AND amountPaise = 100")).isEqualTo(1)
+            assertThat(migrated.count("SELECT COUNT(*) FROM transactions WHERE movedFromCycleId IS NULL AND createdByCreditOf IS NULL")).isEqualTo(1)
+            assertThat(migrated.count("SELECT COUNT(*) FROM budget_cycles WHERE previousCycleId IS NULL")).isEqualTo(1)
+            assertThat(migrated.count("SELECT COUNT(*) FROM subcategories WHERE isArchived = 1 AND archivedByCreditOf IS NULL")).isEqualTo(1)
+            assertThat(migrated.count("SELECT COUNT(*) FROM pragma_foreign_key_check")).isEqualTo(0)
+        } finally {
+            migrated.close()
         }
     }
 
@@ -159,5 +190,6 @@ class MigrationTest {
         /** Identity hashes of shipped schemas. Never change one; bump the version instead. */
         const val V2_HASH = "60b2391facca91d3c337a2703310a58b"
         const val V3_HASH = "e56a10a3305e81d0ce5650ab1cb6fd44"
+        const val V4_HASH = "f6386d068987655f94551d05ccf637c6"
     }
 }

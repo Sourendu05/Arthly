@@ -50,6 +50,7 @@ import com.sourendu.arthly.view.components.AddTransactionSheet
 import com.sourendu.arthly.view.screens.ActivityScreen
 import com.sourendu.arthly.view.screens.BudgetScreen
 import com.sourendu.arthly.view.screens.HomeScreen
+import com.sourendu.arthly.view.screens.SalaryCreditActions
 import com.sourendu.arthly.view.screens.OnboardingScreen
 import com.sourendu.arthly.view.screens.TransactionsScreen
 import com.sourendu.arthly.viewmodel.ArthlyViewModel
@@ -67,6 +68,8 @@ fun AppNavigation(viewModel: ArthlyViewModel = hiltViewModel()) {
     val navController = rememberNavController()
     val isSetupCompleted by viewModel.isSetupCompleted.collectAsState()
     val dashboardState by viewModel.dashboardState.collectAsState()
+    val homeState by viewModel.homeState.collectAsState()
+    val plan by viewModel.plan.collectAsState()
     val filteredTransactions by viewModel.filteredTransactions.collectAsState()
     val plannedBills by viewModel.plannedItems.collectAsState()
     val funds by viewModel.funds.collectAsState()
@@ -84,7 +87,8 @@ fun AppNavigation(viewModel: ArthlyViewModel = hiltViewModel()) {
         viewModel.snackbarMessage.collectLatest { message ->
             val result = snackbarHostState.showSnackbar(
                 message = message,
-                actionLabel = if (message.contains("undo", ignoreCase = true)) "Undo" else null,
+                // Only a delete offers Undo; other messages may mention the word.
+                actionLabel = if (message.endsWith(ArthlyViewModel.UNDO_HINT)) "Undo" else null,
                 duration = SnackbarDuration.Short
             )
             if (result == SnackbarResult.ActionPerformed) {
@@ -190,10 +194,15 @@ fun AppNavigation(viewModel: ArthlyViewModel = hiltViewModel()) {
         ) {
             composable<Screen.Onboarding> {
                 OnboardingScreen(
-                    onComplete = { salaryPaise, salaryDay ->
-                        viewModel.completeOnboarding(salaryPaise, salaryDay)
-                        navController.navigate(Screen.Home) {
-                            popUpTo(Screen.Onboarding) { inclusive = true }
+                    onComplete = { salaryPaise, salaryDay, startDateMillis, onResult ->
+                        // Move on only once the cycle really exists.
+                        viewModel.completeOnboarding(salaryPaise, salaryDay, startDateMillis) { success ->
+                            onResult(success)
+                            if (success) {
+                                navController.navigate(Screen.Home) {
+                                    popUpTo(Screen.Onboarding) { inclusive = true }
+                                }
+                            }
                         }
                     }
                 )
@@ -201,10 +210,15 @@ fun AppNavigation(viewModel: ArthlyViewModel = hiltViewModel()) {
 
             composable<Screen.Home> {
                 HomeScreen(
-                    dashboardState = dashboardState,
-                    onCreditSalary = { amount, contributions ->
-                        viewModel.creditSalary(amount, contributions)
-                    },
+                    homeState = homeState,
+                    salary = SalaryCreditActions(
+                        plannedSalaryPaise = plan?.monthlySalaryPaise ?: 0L,
+                        // From the funds list, which exists even when no cycle is open.
+                        funds = funds,
+                        loadPreview = { amount, date -> viewModel.previewSalaryCredit(amount, date) },
+                        onCredit = { amount, date, fundIds -> viewModel.creditSalary(amount, date, fundIds) },
+                        onUndo = { viewModel.undoSalaryCredit() }
+                    ),
                     onMarkBillPaid = { billId ->
                         viewModel.markBillPaid(billId)
                     },
@@ -231,11 +245,12 @@ fun AppNavigation(viewModel: ArthlyViewModel = hiltViewModel()) {
             composable<Screen.Budget> {
                 BudgetScreen(
                     dashboardState = dashboardState,
+                    plan = plan,
                     onRemoveSubcategory = { subId ->
                         viewModel.removeSubcategory(subId)
                     },
-                    onUpdatePlanSplits = { newSplits ->
-                        viewModel.updatePlanCategorySplits(newSplits)
+                    onUpdatePlanSplits = { newSplits, applyNow ->
+                        viewModel.updatePlanCategorySplits(newSplits, applyNow)
                     }
                 )
             }
@@ -298,6 +313,7 @@ fun AppNavigation(viewModel: ArthlyViewModel = hiltViewModel()) {
             categories = categories,
             accounts = accounts,
             funds = funds,
+            earliestDateMillis = dashboardState?.startDateMillis ?: 0L,
             onDismiss = { showAddTransactionSheet = false },
             onAddNewSubcategory = { catKey, name, allocatedPaise, onCreated ->
                 viewModel.addSubcategory(

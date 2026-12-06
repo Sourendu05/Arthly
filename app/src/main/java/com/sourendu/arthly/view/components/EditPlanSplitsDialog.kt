@@ -8,13 +8,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -23,35 +26,46 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.sourendu.arthly.model.domain.BudgetEngine
 import com.sourendu.arthly.model.domain.CategoryKey
+import com.sourendu.arthly.model.domain.Percent
 import com.sourendu.arthly.ui.theme.SoftOverspend
 import com.sourendu.arthly.ui.theme.SoftSuccess
 import com.sourendu.arthly.ui.theme.getCategoryColor
 
+/**
+ * Percentages accept up to two decimals (12.5 is fine). Saved plans apply from the next salary;
+ * the checkbox also rewrites the open cycle.
+ */
 @Composable
 fun EditPlanSplitsDialog(
     initialSplitsBps: Map<CategoryKey, Int>,
     onDismiss: () -> Unit,
-    onSaveSplits: (Map<CategoryKey, Int>) -> Unit
+    onSaveSplits: (splitsBps: Map<CategoryKey, Int>, applyNow: Boolean) -> Unit
 ) {
     val splits = remember {
         mutableStateMapOf<CategoryKey, String>().apply {
             CategoryKey.entries.forEach { cat ->
-                val currentBps = initialSplitsBps[cat] ?: cat.defaultSplitBps
-                put(cat, (currentBps / 100).toString())
+                put(cat, Percent.format(initialSplitsBps[cat] ?: cat.defaultSplitBps))
             }
         }
     }
+    var applyNow by remember { mutableStateOf(false) }
 
-    val totalPercent = splits.values.sumOf { it.toIntOrNull() ?: 0 }
-    val isValid = totalPercent == 100
+    val parsed = CategoryKey.entries.associateWith { Percent.parseToBps(splits[it].orEmpty()) }
+    val totalBps = parsed.values.sumOf { it ?: 0 }
+    val allValid = parsed.values.none { it == null }
+    val isValid = allValid && totalBps == BudgetEngine.TOTAL_BPS
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -82,7 +96,11 @@ fun EditPlanSplitsDialog(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = if (isValid) "Total: 100% ✓" else "Total: $totalPercent% (Must equal 100%)",
+                        text = when {
+                            !allValid -> "Enter each share as a number, like 12 or 12.5"
+                            isValid -> "Total: 100% ✓"
+                            else -> "Total: ${Percent.format(totalBps)}% (Must equal 100%)"
+                        },
                         color = if (isValid) SoftSuccess else SoftOverspend,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
@@ -116,15 +134,31 @@ fun EditPlanSplitsDialog(
                         }
 
                         OutlinedTextField(
-                            value = splits[cat] ?: "",
+                            value = splits[cat].orEmpty(),
                             onValueChange = { input ->
-                                val clean = input.filter { it.isDigit() }.take(3)
-                                splits[cat] = clean
+                                splits[cat] = input.filter { it.isDigit() || it == '.' }.take(6)
                             },
                             singleLine = true,
+                            isError = parsed[cat] == null,
                             suffix = { Text("%") },
-                            modifier = Modifier.size(width = 90.dp, height = 54.dp),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
+                            modifier = Modifier.width(110.dp),
                             shape = RoundedCornerShape(10.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Checkbox(checked = applyNow, onCheckedChange = { applyNow = it })
+                    Column {
+                        Text("Also apply to this cycle", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = if (applyNow) "This cycle's budgets change right away." else "Otherwise it applies from your next salary.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -134,10 +168,7 @@ fun EditPlanSplitsDialog(
             Button(
                 onClick = {
                     if (isValid) {
-                        val resultBps = CategoryKey.entries.associateWith {
-                            (splits[it]?.toIntOrNull() ?: 0) * 100
-                        }
-                        onSaveSplits(resultBps)
+                        onSaveSplits(parsed.mapValues { it.value ?: 0 }, applyNow)
                         onDismiss()
                     }
                 },

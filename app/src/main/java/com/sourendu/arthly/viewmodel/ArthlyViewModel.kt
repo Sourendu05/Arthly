@@ -9,6 +9,8 @@ import com.sourendu.arthly.model.domain.BudgetRuleException
 import com.sourendu.arthly.model.domain.CategoryKey
 import com.sourendu.arthly.model.domain.CycleDashboardState
 import com.sourendu.arthly.model.domain.FundSummary
+import com.sourendu.arthly.model.domain.PlanSummary
+import com.sourendu.arthly.model.domain.SalaryPreview
 import com.sourendu.arthly.model.domain.RolloverPolicy
 import com.sourendu.arthly.model.domain.TransactionItem
 import com.sourendu.arthly.model.domain.TransactionStatus
@@ -22,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
@@ -40,7 +43,15 @@ class ArthlyViewModel @Inject constructor(
     val isSetupCompleted: StateFlow<Boolean?> = repo.isSetupCompleted()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
-    val dashboardState: StateFlow<CycleDashboardState?> = repo.getActiveCycleDashboard()
+    val homeState: StateFlow<HomeUiState> = repo.getActiveCycleDashboard()
+        .map { if (it == null) HomeUiState.NoCycle else HomeUiState.Ready(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeUiState.Loading)
+
+    val dashboardState: StateFlow<CycleDashboardState?> = homeState
+        .map { (it as? HomeUiState.Ready)?.dashboard }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val plan: StateFlow<PlanSummary?> = repo.getPlan()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val allTransactions: StateFlow<List<TransactionItem>> = repo.getAllTransactions()
@@ -121,23 +132,40 @@ class ArthlyViewModel @Inject constructor(
         _selectedFilterType.value = type
     }
 
+    /** [onResult] reports whether setup succeeded, so the screen only moves on when it did. */
     fun completeOnboarding(
         monthlySalaryPaise: Long,
         salaryDay: Int,
-        customCategorySplitsBps: Map<CategoryKey, Int>? = null
+        startDateMillis: Long? = null,
+        customCategorySplitsBps: Map<CategoryKey, Int>? = null,
+        onResult: (Boolean) -> Unit = {}
     ) {
-        launchReporting {
-            repo.completeOnboarding(monthlySalaryPaise, salaryDay, customCategorySplitsBps)
-            _snackbarMessage.emit("Welcome to Arthly! First salary cycle started.")
+        viewModelScope.launch {
+            try {
+                repo.completeOnboarding(monthlySalaryPaise, salaryDay, customCategorySplitsBps, startDateMillis)
+                onResult(true)
+                _snackbarMessage.emit("Welcome to Arthly! First salary cycle started.")
+            } catch (e: BudgetRuleException) {
+                onResult(false)
+                _snackbarMessage.emit(e.message.orEmpty())
+            }
         }
     }
 
-    /** Contributions are only recorded once the new cycle exists. */
-    fun creditSalary(amountPaise: Long, contributions: List<Pair<String, Long>> = emptyList()) {
+    suspend fun previewSalaryCredit(amountPaise: Long, dateMillis: Long?): SalaryPreview =
+        repo.previewSalaryCredit(amountPaise, dateMillis)
+
+    fun undoSalaryCredit() {
         launchReporting {
-            repo.creditSalary(amountPaise)
-            val accountId = accounts.value.firstOrNull()?.id ?: "acc_bank"
-            contributions.forEach { (fundId, amount) -> repo.recordContribution(fundId, amount, accountId) }
+            repo.undoSalaryCredit()
+            _snackbarMessage.emit("Salary credit undone.")
+        }
+    }
+
+    /** The cycle, the salary and the ticked savings land together, or not at all. */
+    fun creditSalary(amountPaise: Long, dateMillis: Long? = null, contributionFundIds: Set<String> = emptySet()) {
+        launchReporting {
+            repo.creditSalary(amountPaise, dateMillis, contributionFundIds)
             _snackbarMessage.emit("Salary credited! New cycle created.")
         }
     }
@@ -181,7 +209,7 @@ class ArthlyViewModel @Inject constructor(
             val keptNote = if (kept > 0) " $kept salary or bill entries were kept." else ""
             _snackbarMessage.emit(
                 if (deleted.isEmpty()) "Salary and bill entries can't be deleted here."
-                else "${deleted.size} deleted.$keptNote Tap undo to restore."
+                else "${deleted.size} deleted.$keptNote $UNDO_HINT"
             )
         }
     }
@@ -393,11 +421,13 @@ class ArthlyViewModel @Inject constructor(
         }
     }
 
-    fun updatePlanCategorySplits(splitsBps: Map<CategoryKey, Int>) {
+    fun updatePlanCategorySplits(splitsBps: Map<CategoryKey, Int>, applyNow: Boolean = false) {
         viewModelScope.launch {
             try {
-                repo.updatePlanCategorySplits(splitsBps)
-                _snackbarMessage.emit("5-Bucket allocations updated.")
+                repo.updatePlanCategorySplits(splitsBps, applyNow)
+                _snackbarMessage.emit(
+                    if (applyNow) "Plan updated and applied to this cycle." else "Plan updated. It applies from your next salary."
+                )
             } catch (e: Exception) {
                 _snackbarMessage.emit("Failed to update split: ${e.message}")
             }
@@ -437,6 +467,11 @@ class ArthlyViewModel @Inject constructor(
             repo.setAppLockEnabled(enabled)
             _snackbarMessage.emit(if (enabled) "App lock enabled." else "App lock disabled.")
         }
+    }
+
+    companion object {
+        /** Messages ending with this get an Undo button. */
+        const val UNDO_HINT = "Tap undo to restore."
     }
 
     fun exportCsv(onResult: (String) -> Unit) {

@@ -31,7 +31,20 @@ object Migrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_2_3)
+    /**
+     * Links that let a salary credit be undone exactly: which cycle it closed, which rows it moved
+     * or created, and which subcategories it archived. Existing rows predate any such credit.
+     */
+    val MIGRATION_3_4 = object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `budget_cycles` ADD COLUMN `previousCycleId` TEXT")
+            db.execSQL("ALTER TABLE `subcategories` ADD COLUMN `archivedByCreditOf` TEXT")
+            db.execSQL("ALTER TABLE `transactions` ADD COLUMN `movedFromCycleId` TEXT")
+            db.execSQL("ALTER TABLE `transactions` ADD COLUMN `createdByCreditOf` TEXT")
+        }
+    }
+
+    val ALL: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4)
 
     private fun repairDanglingReferences(db: SupportSQLiteDatabase) {
         db.execSQL(

@@ -85,6 +85,9 @@ interface ArthlyDao {
     @Query("SELECT * FROM plan_category_allocations")
     suspend fun getPlanCategoryAllocationsDirect(): List<PlanCategoryAllocationEntity>
 
+    @Query("SELECT * FROM plan_category_allocations")
+    fun getPlanCategoryAllocations(): Flow<List<PlanCategoryAllocationEntity>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlanCategoryAllocations(allocations: List<PlanCategoryAllocationEntity>)
 
@@ -104,6 +107,12 @@ interface ArthlyDao {
     @Query("SELECT * FROM budget_cycles ORDER BY startDateMillis DESC LIMIT 1")
     suspend fun getLatestCycleDirect(): BudgetCycleEntity?
 
+    @Query("SELECT * FROM budget_cycles WHERE id = :id LIMIT 1")
+    suspend fun getCycleById(id: String): BudgetCycleEntity?
+
+    @Query("DELETE FROM budget_cycles WHERE id = :id")
+    suspend fun deleteCycle(id: String)
+
     @Query("SELECT * FROM budget_cycles ORDER BY startDateMillis DESC")
     fun getAllCycles(): Flow<List<BudgetCycleEntity>>
 
@@ -120,6 +129,9 @@ interface ArthlyDao {
     @Query("SELECT * FROM cycle_category_budgets WHERE cycleId = :cycleId")
     suspend fun getCategoryBudgetsForCycleDirect(cycleId: String): List<CycleCategoryBudgetEntity>
 
+    @Query("DELETE FROM cycle_category_budgets WHERE cycleId = :cycleId")
+    suspend fun deleteCategoryBudgetsForCycle(cycleId: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCategoryBudgets(budgets: List<CycleCategoryBudgetEntity>)
 
@@ -131,6 +143,9 @@ interface ArthlyDao {
 
     @Query("SELECT * FROM cycle_sub_budgets WHERE cycleId = :cycleId AND subcategoryId = :subcategoryId LIMIT 1")
     suspend fun getSubBudget(cycleId: String, subcategoryId: String): CycleSubBudgetEntity?
+
+    @Query("DELETE FROM cycle_sub_budgets WHERE cycleId = :cycleId")
+    suspend fun deleteSubBudgetsForCycle(cycleId: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSubBudgets(budgets: List<CycleSubBudgetEntity>)
@@ -172,6 +187,56 @@ interface ArthlyDao {
         """
     )
     fun getSpendAggregates(cycleId: String): Flow<List<SpendAggregate>>
+
+    @Query(
+        """
+        SELECT subcategoryId, categoryKeySnapshot AS categoryKey,
+            SUM(CASE
+                WHEN status = 'PAID' AND type IN ('EXPENSE', 'CONTRIBUTION') THEN amountPaise
+                WHEN status = 'PAID' AND type = 'REFUND' THEN -amountPaise
+                ELSE 0 END) AS paidPaise,
+            SUM(CASE WHEN status = 'UNPAID' AND type != 'INCOME' THEN amountPaise ELSE 0 END) AS pendingPaise
+        FROM transactions
+        WHERE cycleId = :cycleId AND isDeleted = 0 AND fundingSourceId IS NULL AND categoryKeySnapshot IS NOT NULL
+        GROUP BY subcategoryId, categoryKeySnapshot
+        """
+    )
+    suspend fun getSpendAggregatesDirect(cycleId: String): List<SpendAggregate>
+
+    /** Every row of the cycle, soft-deleted ones included. */
+    @Query("SELECT * FROM transactions WHERE cycleId = :cycleId")
+    suspend fun getEveryTransactionInCycle(cycleId: String): List<TransactionEntity>
+
+    /**
+     * Moves what belongs in a newer cycle out of [fromCycleId]: everything dated on or after the new
+     * start, and everything still unpaid. The salary row always stays where it was credited.
+     */
+    @Query(
+        """
+        UPDATE transactions SET cycleId = :toCycleId, movedFromCycleId = :fromCycleId
+        WHERE cycleId = :fromCycleId AND isDeleted = 0 AND kind != 'SALARY'
+            AND (dateMillis >= :startMillis OR status = 'UNPAID')
+        """
+    )
+    suspend fun moveRowsToCycle(fromCycleId: String, toCycleId: String, startMillis: Long)
+
+    @Query(
+        "UPDATE transactions SET cycleId = :originalCycleId, movedFromCycleId = NULL " +
+            "WHERE cycleId = :currentCycleId AND movedFromCycleId = :originalCycleId"
+    )
+    suspend fun returnMovedRows(currentCycleId: String, originalCycleId: String)
+
+    @Query("DELETE FROM transactions WHERE createdByCreditOf = :creditCycleId")
+    suspend fun deleteRowsCreatedByCredit(creditCycleId: String)
+
+    @Query("DELETE FROM transactions WHERE cycleId = :cycleId")
+    suspend fun deleteTransactionsInCycle(cycleId: String)
+
+    @Query("DELETE FROM adjustments WHERE cycleId = :cycleId")
+    suspend fun deleteAdjustmentsForCycle(cycleId: String)
+
+    @Query("UPDATE subcategories SET isArchived = 0, archivedByCreditOf = NULL WHERE archivedByCreditOf = :creditCycleId")
+    suspend fun unarchiveSubcategoriesArchivedByCredit(creditCycleId: String)
 
     @Insert
     suspend fun insertTransaction(transaction: TransactionEntity)

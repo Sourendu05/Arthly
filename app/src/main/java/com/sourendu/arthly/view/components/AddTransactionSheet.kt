@@ -37,6 +37,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -62,12 +63,14 @@ import com.sourendu.arthly.model.database.AccountEntity
 import com.sourendu.arthly.model.domain.CategoryKey
 import com.sourendu.arthly.model.domain.CategorySummary
 import com.sourendu.arthly.model.domain.FundSummary
+import com.sourendu.arthly.model.domain.LedgerDates
 import com.sourendu.arthly.model.domain.Money
 import com.sourendu.arthly.model.domain.TransactionStatus
 import com.sourendu.arthly.model.domain.TransactionType
 import com.sourendu.arthly.model.domain.toFormattedRupees
 import com.sourendu.arthly.ui.theme.getCategoryColor
 import java.text.SimpleDateFormat
+import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
 import kotlin.math.max
@@ -78,6 +81,8 @@ fun AddTransactionSheet(
     categories: List<CategorySummary>,
     accounts: List<AccountEntity>,
     funds: List<FundSummary>,
+    /** The day the open cycle began; nothing can be recorded before it. */
+    earliestDateMillis: Long,
     onDismiss: () -> Unit,
     onAddNewSubcategory: (categoryKey: CategoryKey, name: String, allocatedPaise: Long, onCreated: (String) -> Unit) -> Unit,
     onSaveTransaction: (
@@ -538,15 +543,25 @@ fun AddTransactionSheet(
     }
 
     if (showDatePicker) {
+        val zone = remember { ZoneId.systemDefault() }
+        val nowMillis = remember { System.currentTimeMillis() }
+        val todayUtcMillis = remember { LedgerDates.toPickerUtcMillis(nowMillis, zone) }
+        val earliestUtcMillis = LedgerDates.toPickerUtcMillis(earliestDateMillis, zone)
         val datePickerState = rememberDatePickerState(
-            initialSelectedDateMillis = selectedDateMillis
+            initialSelectedDateMillis = LedgerDates.toPickerUtcMillis(selectedDateMillis, zone),
+            selectableDates = object : SelectableDates {
+                // From the day the open cycle began, up to today. Earlier cycles are closed.
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                    utcTimeMillis in earliestUtcMillis..todayUtcMillis
+            }
         )
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
                 TextButton(onClick = {
                     datePickerState.selectedDateMillis?.let {
-                        selectedDateMillis = it
+                        // The picker speaks UTC midnight; the ledger speaks local days.
+                        selectedDateMillis = LedgerDates.fromPickerUtcMillis(it, nowMillis, zone)
                     }
                     showDatePicker = false
                 }) {

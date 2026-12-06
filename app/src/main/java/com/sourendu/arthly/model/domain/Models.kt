@@ -87,7 +87,10 @@ enum class TransactionStatus {
 enum class TransactionKind {
     USER,
     SALARY,
-    PLANNED
+    PLANNED,
+
+    /** A leftover swept into a fund when a cycle closed. */
+    ROLLOVER
 }
 
 enum class AccountType {
@@ -157,7 +160,33 @@ data class CycleDashboardState(
     val upcomingBills: List<BillItem>,
     val fundProfiles: List<FundSummary>,
     val recentTransactions: List<TransactionItem>,
-    val alerts: List<String>
+    val alerts: List<String>,
+    /** Null while the next salary isn't due; 0 on the expected day, then the days since. */
+    val salaryOverdueDays: Int? = null,
+    /** True for 24 hours after a credit, while nothing else has been recorded in the cycle. */
+    val canUndoSalaryCredit: Boolean = false
+)
+
+data class CategoryAllocation(val key: CategoryKey, val allocatedPaise: Long)
+
+/** What a salary credit would do, computed without changing anything. Errors block; warnings don't. */
+data class SalaryPreview(
+    val cycleName: String,
+    val startMillis: Long,
+    val endMillis: Long,
+    val allocations: List<CategoryAllocation>,
+    val unallocatedPaise: Long,
+    val errors: List<String>,
+    val warnings: List<String>
+) {
+    val canCredit: Boolean get() = errors.isEmpty()
+}
+
+/** The reusable plan: expected salary, credit day and each bucket's share. */
+data class PlanSummary(
+    val monthlySalaryPaise: Long,
+    val salaryDay: Int,
+    val splitsBps: Map<CategoryKey, Int>
 )
 
 data class BillItem(

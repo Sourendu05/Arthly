@@ -25,7 +25,9 @@ data class SubcategoryEntity(
     val isGeneral: Boolean,
     val isArchived: Boolean = false,
     val isRecurring: Boolean = true,
-    val sortOrder: Int = 0
+    val sortOrder: Int = 0,
+    /** The cycle whose salary credit archived this subcategory, so undoing that credit can restore it. */
+    val archivedByCreditOf: String? = null
 )
 
 @Entity(tableName = "plan_settings")
@@ -68,7 +70,9 @@ data class BudgetCycleEntity(
     val salaryIncomePaise: Long,
     val unallocatedPaise: Long,
     val isClosed: Boolean = false,
-    val closedAtMillis: Long? = null
+    val closedAtMillis: Long? = null,
+    /** The cycle this credit closed. Undoing the credit reopens it. */
+    val previousCycleId: String? = null
 )
 
 @Entity(
@@ -148,7 +152,11 @@ data class TransactionEntity(
     /** Fund moved by a CONTRIBUTION or WITHDRAWAL. */
     val fundId: String? = null,
     @ColumnInfo(defaultValue = "USER")
-    val kind: String = "USER"
+    val kind: String = "USER",
+    /** The cycle this row was in before a later salary credit moved it into its current one. */
+    val movedFromCycleId: String? = null,
+    /** The cycle whose salary credit created this row (salary, bill instances, checklist, sweeps). */
+    val createdByCreditOf: String? = null
 )
 
 @Entity(

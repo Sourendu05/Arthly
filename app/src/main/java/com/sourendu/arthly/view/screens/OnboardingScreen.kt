@@ -20,7 +20,15 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.Card
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.SelectableDates
+import androidx.compose.material3.Surface
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -39,22 +47,42 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import com.sourendu.arthly.model.domain.BudgetEngine
 import com.sourendu.arthly.model.domain.CategoryKey
+import com.sourendu.arthly.model.domain.CyclePlanner
 import com.sourendu.arthly.model.domain.toFormattedRupees
 import com.sourendu.arthly.ui.theme.getCategoryColor
 
 @Composable
+@OptIn(ExperimentalMaterial3Api::class)
 fun OnboardingScreen(
-    onComplete: (salaryPaise: Long, salaryDay: Int) -> Unit,
+    /** Calls back with whether setup worked, so the button can recover from a failure. */
+    onComplete: (salaryPaise: Long, salaryDay: Int, startDateMillis: Long?, onResult: (Boolean) -> Unit) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var salaryInput by remember { mutableStateOf("54000") }
-    var salaryDayInput by remember { mutableStateOf("1") }
+    val zone = remember { ZoneId.systemDefault() }
+    val today = remember { LocalDate.now(zone) }
+    val todayUtcMillis = remember { today.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() }
+    val dateFormat = remember { DateTimeFormatter.ofPattern("d MMM yyyy") }
 
-    val salaryRupees = salaryInput.toLongOrNull() ?: 54000L
+    var salaryInput by remember { mutableStateOf("") }
+    var salaryDayInput by remember { mutableStateOf("1") }
+    var chosenStartDate by remember { mutableStateOf<LocalDate?>(null) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
+
+    val salaryRupees = salaryInput.toLongOrNull() ?: 0L
     val salaryPaise = salaryRupees * 100L
-    val salaryDay = salaryDayInput.toIntOrNull()?.coerceIn(1, 31) ?: 1
+    val salaryDay = salaryDayInput.toIntOrNull()?.takeIf { it in 1..31 }
+    val canStart = salaryRupees > 0 && salaryDay != null && !saving
+    // Unless told otherwise, the first salary is assumed to have arrived on the latest salary day.
+    val startDate = chosenStartDate
+        ?: salaryDay?.let { CyclePlanner.latestSalaryDateOnOrBefore(today, it) }
+        ?: today
 
     val bpsList = CategoryKey.entries.map { it.defaultSplitBps }
     val allocatedPaise = remember(salaryPaise) {
@@ -143,8 +171,40 @@ fun OnboardingScreen(
                     ),
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp),
-                    singleLine = true
+                    singleLine = true,
+                    isError = salaryDayInput.isNotEmpty() && salaryDay == null,
+                    supportingText = if (salaryDayInput.isNotEmpty() && salaryDay == null) {
+                        { Text("Enter a day from 1 to 31") }
+                    } else null
                 )
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showDatePicker = true }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "First salary credited on",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = startDate.format(dateFormat),
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Text("Change", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
             }
         }
 
@@ -225,8 +285,15 @@ fun OnboardingScreen(
         // Start Button
         Button(
             onClick = {
-                onComplete(salaryPaise, salaryDay)
+                if (canStart && salaryDay != null) {
+                    saving = true
+                    // Today keeps the current time; any earlier day is placed at noon.
+                    val startMillis = if (startDate == today) null
+                    else startDate.atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+                    onComplete(salaryPaise, salaryDay, startMillis) { saving = false }
+                }
             },
+            enabled = canStart,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(54.dp),
@@ -248,4 +315,33 @@ fun OnboardingScreen(
 
         Spacer(modifier = Modifier.height(32.dp))
     }
+
+    if (showDatePicker) {
+        val earliestUtcMillis = todayUtcMillis - MAX_BACKDATE_DAYS * DAY_MILLIS
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = startDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli(),
+            selectableDates = object : SelectableDates {
+                // Anywhere from a few months back up to today, never the future.
+                override fun isSelectableDate(utcTimeMillis: Long): Boolean =
+                    utcTimeMillis in earliestUtcMillis..todayUtcMillis
+            }
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    pickerState.selectedDateMillis?.let { picked ->
+                        chosenStartDate = java.time.Instant.ofEpochMilli(picked).atZone(ZoneOffset.UTC).toLocalDate()
+                    }
+                    showDatePicker = false
+                }) { Text("Select") }
+            },
+            dismissButton = { TextButton(onClick = { showDatePicker = false }) { Text("Cancel") } }
+        ) {
+            DatePicker(state = pickerState)
+        }
+    }
 }
+
+private const val MAX_BACKDATE_DAYS = 120L
+private const val DAY_MILLIS = 24L * 60 * 60 * 1000

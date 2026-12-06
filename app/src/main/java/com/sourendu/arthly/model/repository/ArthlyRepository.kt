@@ -6,6 +6,8 @@ import com.sourendu.arthly.model.domain.BillItem
 import com.sourendu.arthly.model.domain.CategoryKey
 import com.sourendu.arthly.model.domain.CycleDashboardState
 import com.sourendu.arthly.model.domain.FundSummary
+import com.sourendu.arthly.model.domain.PlanSummary
+import com.sourendu.arthly.model.domain.SalaryPreview
 import com.sourendu.arthly.model.domain.RolloverPolicy
 import com.sourendu.arthly.model.domain.TransactionItem
 import com.sourendu.arthly.model.domain.TransactionStatus
@@ -15,16 +17,36 @@ import kotlinx.coroutines.flow.Flow
 interface ArthlyRepository {
     fun isSetupCompleted(): Flow<Boolean>
     suspend fun ensureSeeded()
+
+    /** [startDateMillis] is when the first salary arrived; it defaults to now. */
     suspend fun completeOnboarding(
         monthlySalaryPaise: Long,
         salaryDay: Int,
-        customCategorySplitsBps: Map<CategoryKey, Int>? = null
+        customCategorySplitsBps: Map<CategoryKey, Int>? = null,
+        startDateMillis: Long? = null
     )
 
+    /** Null when there is no open salary cycle. */
     fun getActiveCycleDashboard(): Flow<CycleDashboardState?>
-    /** [dateMillis] defaults to now. */
-    suspend fun creditSalary(amountPaise: Long, dateMillis: Long? = null): String
-    suspend fun closeCurrentCycle()
+
+    fun getPlan(): Flow<PlanSummary?>
+
+    /** What crediting [amountPaise] would do; nothing is written. [dateMillis] defaults to now. */
+    suspend fun previewSalaryCredit(amountPaise: Long, dateMillis: Long? = null): SalaryPreview
+
+    /**
+     * Closes the open cycle, rolls its leftovers forward and opens the next one, in one step.
+     * Each fund in [contributionFundIds] gets its monthly contribution. Throws a
+     * [com.sourendu.arthly.model.domain.BudgetRuleException] if the preview has errors.
+     */
+    suspend fun creditSalary(
+        amountPaise: Long,
+        dateMillis: Long? = null,
+        contributionFundIds: Set<String> = emptySet()
+    ): String
+
+    /** Reverses the latest credit within 24 hours, while nothing else was recorded in its cycle. */
+    suspend fun undoSalaryCredit()
 
     fun getAllTransactions(): Flow<List<TransactionItem>>
     suspend fun addTransaction(
@@ -61,8 +83,10 @@ interface ArthlyRepository {
 
     suspend fun removeSubcategory(subcategoryId: String)
 
+    /** The plan applies from the next cycle; [applyNow] also rewrites the open one. */
     suspend fun updatePlanCategorySplits(
-        splitsBps: Map<CategoryKey, Int>
+        splitsBps: Map<CategoryKey, Int>,
+        applyNow: Boolean = false
     )
 
     fun getPlannedItems(): Flow<List<BillItem>>

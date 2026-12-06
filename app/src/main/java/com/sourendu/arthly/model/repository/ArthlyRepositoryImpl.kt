@@ -26,8 +26,13 @@ import com.sourendu.arthly.model.domain.CategoryBehaviour
 import com.sourendu.arthly.model.domain.CategoryKey
 import com.sourendu.arthly.model.domain.CategorySummary
 import com.sourendu.arthly.model.domain.CycleDashboardState
+import com.sourendu.arthly.model.domain.CyclePlanner
+import com.sourendu.arthly.model.domain.CycleWindow
+import com.sourendu.arthly.model.domain.LedgerDates
 import com.sourendu.arthly.model.domain.FundSummary
 import com.sourendu.arthly.model.domain.Money
+import com.sourendu.arthly.model.domain.PlanSummary
+import com.sourendu.arthly.model.domain.SalaryPreview
 import com.sourendu.arthly.model.domain.RolloverPolicy
 import com.sourendu.arthly.model.domain.SubcategorySummary
 import com.sourendu.arthly.model.domain.TimeProvider
@@ -43,7 +48,7 @@ import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import java.text.SimpleDateFormat
-import java.util.Calendar
+import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -62,6 +67,7 @@ class ArthlyRepositoryImpl @Inject constructor(
 ) : ArthlyRepository {
 
     private val dao = db.dao()
+    private val creditEngine = CycleCreditEngine(dao, time)
 
     /** Every multi-row write goes through here: all of it lands, or none of it. */
     private suspend fun <T> write(block: suspend () -> T): T = db.withTransaction { block() }
@@ -125,8 +131,11 @@ class ArthlyRepositoryImpl @Inject constructor(
     override suspend fun completeOnboarding(
         monthlySalaryPaise: Long,
         salaryDay: Int,
-        customCategorySplitsBps: Map<CategoryKey, Int>?
+        customCategorySplitsBps: Map<CategoryKey, Int>?,
+        startDateMillis: Long?
     ) = write {
+        if (monthlySalaryPaise <= 0) throw BudgetRuleException("Enter your monthly salary.")
+        if (salaryDay !in 1..31) throw BudgetRuleException("The salary day must be between 1 and 31.")
         ensureSeeded()
 
         // Save plan settings
@@ -150,9 +159,12 @@ class ArthlyRepositoryImpl @Inject constructor(
 
         // Save subcategory allocations
         val subAllocations = dao.getAllSubcategoriesDirect().filter { !it.isArchived }.map { sub ->
-            val rollover = when (sub.categoryKey) {
-                CategoryKey.COMMITMENTS.name -> RolloverPolicy.CARRY_FORWARD.name
-                CategoryKey.SAFETY_NET.name, CategoryKey.WEALTH_BUILDING.name -> RolloverPolicy.SWEEP_TO_FUND.name
+            // General and "Other" never carry anything: they have no budget of their own.
+            val rollover = when {
+                sub.isGeneral || sub.name.equals(OTHER_NAME, ignoreCase = true) -> RolloverPolicy.RESET.name
+                sub.categoryKey == CategoryKey.COMMITMENTS.name -> RolloverPolicy.CARRY_FORWARD.name
+                sub.categoryKey == CategoryKey.SAFETY_NET.name ||
+                    sub.categoryKey == CategoryKey.WEALTH_BUILDING.name -> RolloverPolicy.SWEEP_TO_FUND.name
                 else -> RolloverPolicy.RESET.name
             }
             PlanSubAllocationEntity(
@@ -166,142 +178,46 @@ class ArthlyRepositoryImpl @Inject constructor(
         dao.insertPlanSubAllocations(subAllocations)
 
         // Automatically start first cycle
-        creditSalary(monthlySalaryPaise)
+        creditSalary(monthlySalaryPaise, startDateMillis)
         Unit
     }
 
-    override suspend fun creditSalary(amountPaise: Long, dateMillis: Long?): String = write {
-        if (amountPaise <= 0) throw BudgetRuleException("Salary must be greater than zero.")
-        val creditDateMillis = dateMillis ?: time.nowMillis()
+    override suspend fun previewSalaryCredit(amountPaise: Long, dateMillis: Long?): SalaryPreview =
+        creditEngine.plan(amountPaise, dateMillis).preview
+
+    override suspend fun creditSalary(
+        amountPaise: Long,
+        dateMillis: Long?,
+        contributionFundIds: Set<String>
+    ): String = write {
         ensureSeeded()
-
-        // Close any active cycle and apply rollover
-        closeCurrentCycle()
-
-        // Ad-hoc subcategories live for one cycle only, unless a bill or goal depends on them.
-        dao.getAllSubcategoriesDirect()
-            .filter { !it.isArchived && !it.isGeneral && !it.isRecurring && !isUsedByBillOrFund(it.id) }
-            .forEach { dao.updateSubcategory(it.copy(isArchived = true)) }
-
-        // Calculate cycle window
-        val cycleStart = creditDateMillis
-        val cycleEnd = Calendar.getInstance().apply {
-            timeInMillis = creditDateMillis
-            add(Calendar.MONTH, 1)
-        }.timeInMillis
-
-        val cycleMonthFormat = SimpleDateFormat("MMM yyyy", Locale.getDefault())
-        val cycleName = "${cycleMonthFormat.format(Date(cycleStart))} - ${cycleMonthFormat.format(Date(cycleEnd))}"
-
-        val cycleId = UUID.randomUUID().toString()
-
-        // 1. Calculate category allocations
-        val planCatAllocations = dao.getPlanCategoryAllocationsDirect()
-        val bpsList = CategoryKey.entries.map { cat ->
-            planCatAllocations.firstOrNull { it.categoryKey == cat.name }?.value?.toInt() ?: cat.defaultSplitBps
-        }
-        val distributedPaise = BudgetEngine.distributeBasisPoints(amountPaise, bpsList)
-
-        // The cycle row goes first: budgets and transactions reference it.
-        dao.insertCycle(
-            BudgetCycleEntity(
-                id = cycleId,
-                name = cycleName,
-                startDateMillis = cycleStart,
-                endDateMillis = cycleEnd,
-                salaryIncomePaise = amountPaise,
-                unallocatedPaise = amountPaise - distributedPaise.sum(),
-                isClosed = false
-            )
-        )
-        dao.insertCategoryBudgets(
-            CategoryKey.entries.mapIndexed { index, cat ->
-                CycleCategoryBudgetEntity(UUID.randomUUID().toString(), cycleId, cat.name, distributedPaise[index])
-            }
-        )
-
-        // 2. Calculate subcategory allocations
-        val allSubs = dao.getAllSubcategoriesDirect()
-        val planSubAllocations = dao.getPlanSubAllocationsDirect().associateBy { it.subcategoryId }
-
-        val subBudgets = mutableListOf<CycleSubBudgetEntity>()
-        CategoryKey.entries.forEachIndexed { catIdx, cat ->
-            val catSubs = allSubs.filter { it.categoryKey == cat.name && !it.isArchived }
-            var assignedFixedSum = 0L
-            catSubs.filter { !it.isGeneral }.forEach { sub ->
-                val planSub = planSubAllocations[sub.id]
-                val allocated = planSub?.value ?: 0L
-                assignedFixedSum += allocated
-                subBudgets.add(
-                    CycleSubBudgetEntity(
-                        id = UUID.randomUUID().toString(),
-                        cycleId = cycleId,
-                        subcategoryId = sub.id,
-                        allocatedPaise = allocated,
-                        rolloverPolicy = planSub?.rolloverPolicy ?: RolloverPolicy.RESET.name
-                    )
-                )
-            }
-
-            // General takes the remainder (Invariants 1 & 2)
-            val generalAllocation = AllocationValidator.generalRemainder(cat, distributedPaise[catIdx], assignedFixedSum)
-            catSubs.firstOrNull { it.isGeneral }?.let { general ->
-                subBudgets.add(
-                    CycleSubBudgetEntity(
-                        id = UUID.randomUUID().toString(),
-                        cycleId = cycleId,
-                        subcategoryId = general.id,
-                        allocatedPaise = generalAllocation,
-                        rolloverPolicy = RolloverPolicy.RESET.name
-                    )
-                )
-            }
-        }
-        dao.insertSubBudgets(subBudgets)
-
-        // 3. Generate planned items for this cycle as UNPAID transactions
-        val accountId = defaultAccountId()
-        dao.getAllPlannedItemsDirect().forEach { item ->
-            val dueMillis = dueDateIn(cycleStart, item.dueDayOfMonth)
-            val existing = dao.getPlannedInstance(item.id, dueMillis)
-            if (existing == null) {
-                val sub = allSubs.firstOrNull { it.id == item.subcategoryId }
-                dao.insertTransaction(
-                    plannedInstance(item, cycleId, sub?.categoryKey ?: CategoryKey.COMMITMENTS.name, accountId, dueMillis)
-                )
-            } else if (existing.status == TransactionStatus.UNPAID.name) {
-                // Still unpaid for this very due date: it moves into the new cycle instead of duplicating.
-                dao.updateTransaction(existing.copy(cycleId = cycleId, isDeleted = false))
-            }
-        }
-
-        // 4. Record salary income transaction (income belongs to no spending category)
-        dao.insertTransaction(
-            TransactionEntity(
-                id = UUID.randomUUID().toString(),
-                cycleId = cycleId,
-                type = TransactionType.INCOME.name,
-                status = TransactionStatus.PAID.name,
-                amountPaise = amountPaise,
-                dateMillis = creditDateMillis,
-                subcategoryId = null,
-                categoryKeySnapshot = null,
-                accountId = if (dao.getAllAccountsDirect().any { it.id == BANK_ACCOUNT_ID }) BANK_ACCOUNT_ID else accountId,
-                note = "Monthly Salary Credit",
-                createdAtMillis = time.nowMillis(),
-                kind = TransactionKind.SALARY.name
-            )
-        )
-
-        cycleId
+        creditEngine.credit(amountPaise, dateMillis, contributionFundIds)
     }
 
-    override suspend fun closeCurrentCycle() = write {
-        val activeCycle = dao.getActiveCycleDirect()
-        if (activeCycle != null) {
-            dao.updateCycle(activeCycle.copy(isClosed = true, closedAtMillis = time.nowMillis()))
-        }
+    override suspend fun undoSalaryCredit() = write {
+        creditEngine.undo()
     }
+
+    override fun getPlan(): Flow<PlanSummary?> =
+        combine(dao.getPlanSettings(), dao.getPlanCategoryAllocations()) { settings, rows ->
+            settings?.let {
+                val byKey = rows.associateBy { row -> row.categoryKey }
+                PlanSummary(
+                    monthlySalaryPaise = it.monthlySalaryPaise,
+                    salaryDay = it.salaryDay,
+                    splitsBps = CategoryKey.entries.associateWith { cat ->
+                        val row = byKey[cat.name]
+                        when {
+                            row == null -> cat.defaultSplitBps
+                            row.mode == AllocationMode.PERCENT.name -> row.value.toInt()
+                            // A fixed amount, shown as the share of the planned salary it equals.
+                            it.monthlySalaryPaise > 0 -> (row.value * BudgetEngine.TOTAL_BPS / it.monthlySalaryPaise).toInt()
+                            else -> 0
+                        }
+                    }
+                )
+            }
+        }
 
     // region Reading
 
@@ -403,18 +319,25 @@ class ArthlyRepositoryImpl @Inject constructor(
         val totalSpendPaid = spendCategories.sumOf { it.paidPaise }
 
         val now = time.nowMillis()
-        val totalDurationMs = max(1L, cycle.endDateMillis - cycle.startDateMillis)
-        val totalDays = (totalDurationMs / DAY_MILLIS).toInt().coerceAtLeast(1)
-        val remainingMs = max(0L, cycle.endDateMillis - now)
-        val daysRemaining = (remainingMs / DAY_MILLIS).toInt().coerceAtLeast(1)
+        val zone = time.zone()
+        val window = CycleWindow(
+            LedgerDates.toLocalDate(cycle.startDateMillis, zone),
+            LedgerDates.toLocalDate(cycle.endDateMillis, zone)
+        )
+        val today = LedgerDates.toLocalDate(now, zone)
+        val totalDays = window.lengthDays
+        val daysRemaining = CyclePlanner.daysRemaining(today, window)
+        // Null until the expected salary date; 0 on the day itself.
+        val salaryOverdueDays = CyclePlanner.daysOverdue(today, window).takeIf { it >= 0 }
 
         val safePerDay = BudgetEngine.calculateSafePerDay(totalSpendLeft, daysRemaining)
         val pace = BudgetEngine.calculatePaceStatus(totalDays, daysRemaining, totalSpendAvailable, totalSpendPaid)
 
-        // Upcoming bills (planned items / unpaid transactions)
-        val upcomingBills = transactions
-            .filter { it.subcategoryId != null && (it.plannedItemId != null || it.status == TransactionStatus.UNPAID.name) }
-            .take(5)
+        // The next three unpaid bills, most urgent first.
+        val unpaid = transactions.filter { it.subcategoryId != null && it.status == TransactionStatus.UNPAID.name }
+        val upcomingBills = unpaid
+            .sortedBy { it.dueDateMillis ?: it.dateMillis }
+            .take(3)
             .map { tx ->
                 val sub = subsById[tx.subcategoryId]
                 val dueMillis = tx.dueDateMillis ?: tx.dateMillis
@@ -426,7 +349,7 @@ class ArthlyRepositoryImpl @Inject constructor(
                     subcategoryName = sub?.name ?: "General",
                     categoryKey = tx.categoryKeySnapshot?.let(CategoryKey::fromKey) ?: CategoryKey.COMMITMENTS,
                     dueDateMillis = dueMillis,
-                    dueDayOfMonth = Calendar.getInstance().apply { timeInMillis = dueMillis }.get(Calendar.DAY_OF_MONTH),
+                    dueDayOfMonth = LedgerDates.toLocalDate(dueMillis, zone).dayOfMonth,
                     isPaid = tx.status == TransactionStatus.PAID.name,
                     isOverdue = tx.status == TransactionStatus.UNPAID.name && dueMillis < now,
                     transactionId = tx.id
@@ -435,6 +358,12 @@ class ArthlyRepositoryImpl @Inject constructor(
 
         // Alerts
         val alerts = mutableListOf<String>()
+        if (salaryOverdueDays != null) {
+            alerts.add(
+                if (salaryOverdueDays == 0) "Your salary is due today. Credit it when it arrives."
+                else "Your salary is $salaryOverdueDays day${if (salaryOverdueDays == 1) "" else "s"} late."
+            )
+        }
         if (cycle.unallocatedPaise > 0) {
             alerts.add("Unallocated salary: ${Money.format(cycle.unallocatedPaise)} ready to be assigned.")
         }
@@ -443,7 +372,7 @@ class ArthlyRepositoryImpl @Inject constructor(
                 alerts.add("${cat.key.displayName} is over budget by ${Money.format(cat.overspentPaise)}.")
             }
         }
-        val overdueCount = upcomingBills.count { it.isOverdue }
+        val overdueCount = unpaid.count { (it.dueDateMillis ?: it.dateMillis) < now }
         if (overdueCount > 0) {
             alerts.add("$overdueCount bill${if (overdueCount > 1) "s are" else " is"} overdue.")
         }
@@ -468,7 +397,9 @@ class ArthlyRepositoryImpl @Inject constructor(
                 .filter { it.kind != TransactionKind.SALARY.name }
                 .take(5)
                 .map { it.toItem(subsById, accountsById) },
-            alerts = alerts
+            alerts = alerts,
+            salaryOverdueDays = salaryOverdueDays,
+            canUndoSalaryCredit = CycleCreditEngine.undoBlockReason(cycle, transactions, now) == null
         )
     }
 
@@ -523,14 +454,20 @@ class ArthlyRepositoryImpl @Inject constructor(
             txs.map { it.toItem(subsById, accountsById) }
         }
 
+    /** Each bill with the state of its instance in the open cycle: the oldest unpaid one, else the latest paid. */
     override fun getPlannedItems(): Flow<List<BillItem>> =
-        combine(dao.getAllPlannedItems(), dao.getAllSubcategories(), dao.getAllTransactions()) { items, subs, txs ->
+        dao.getActiveCycle().flatMapLatest { cycle ->
+        val cycleRows = if (cycle == null) flowOf(emptyList()) else dao.getTransactionsForCycle(cycle.id)
+        combine(dao.getAllPlannedItems(), dao.getAllSubcategories(), cycleRows) { items, subs, txs ->
             val subsById = subs.associateBy { it.id }
-            val instances = txs.filter { it.plannedItemId != null }.groupBy { it.plannedItemId }
+            val instances = txs.filter { it.plannedItemId != null }
+                .sortedBy { it.dueDateMillis ?: it.dateMillis }
+                .groupBy { it.plannedItemId }
             val now = time.nowMillis()
             items.map { item ->
                 val sub = subsById[item.subcategoryId]
-                val linkedTx = instances[item.id]?.firstOrNull()
+                val rows = instances[item.id].orEmpty()
+                val linkedTx = rows.firstOrNull { it.status == TransactionStatus.UNPAID.name } ?: rows.lastOrNull()
                 val isPaid = linkedTx?.status == TransactionStatus.PAID.name
                 BillItem(
                     id = item.id,
@@ -546,6 +483,7 @@ class ArthlyRepositoryImpl @Inject constructor(
                     transactionId = linkedTx?.id
                 )
             }
+        }
         }
 
     override fun getFunds(): Flow<List<FundSummary>> =
@@ -574,11 +512,24 @@ class ArthlyRepositoryImpl @Inject constructor(
         plannedItemId: String?
     ): String = write {
         if (amountPaise <= 0) throw BudgetRuleException("Amount must be greater than zero.")
-        // A late salary never blocks logging: fall back to the latest cycle. Income is never invented.
+        // A late salary never blocks logging: the open cycle keeps running. Income is never invented.
         val cycle = dao.getActiveCycleDirect() ?: dao.getLatestCycleDirect()
             ?: throw BudgetRuleException("Credit your salary before recording transactions.")
         val sub = dao.getAllSubcategoriesDirect().firstOrNull { it.id == subcategoryId }
             ?: throw BudgetRuleException("Pick a subcategory.")
+
+        val zone = time.zone()
+        val now = time.nowMillis()
+        val entryMillis = dateMillis ?: now
+        // Earlier cycles are closed: changing them would invalidate what was carried forward.
+        // Compared by day: the picker reports a day, and older cycles started at their credit's time of day.
+        if (LedgerDates.toLocalDate(entryMillis, zone) < LedgerDates.toLocalDate(cycle.startDateMillis, zone)) {
+            val started = LedgerDates.toLocalDate(cycle.startDateMillis, zone).format(DateTimeFormatter.ofPattern("d MMM yyyy"))
+            throw BudgetRuleException("Entries before $started belong to a past cycle, which can't be changed yet.")
+        }
+        // Money not yet spent stays unpaid until its day arrives.
+        val isFuture = entryMillis > LedgerDates.endOfDayMillis(LedgerDates.toLocalDate(now, zone), zone)
+        val recordedStatus = if (isFuture) TransactionStatus.UNPAID else status
 
         val movesFund = type == TransactionType.CONTRIBUTION || type == TransactionType.WITHDRAWAL
         val txId = UUID.randomUUID().toString()
@@ -587,9 +538,9 @@ class ArthlyRepositoryImpl @Inject constructor(
                 id = txId,
                 cycleId = cycle.id,
                 type = type.name,
-                status = status.name,
+                status = recordedStatus.name,
                 amountPaise = amountPaise,
-                dateMillis = dateMillis ?: time.nowMillis(),
+                dateMillis = entryMillis,
                 subcategoryId = subcategoryId,
                 categoryKeySnapshot = sub.categoryKey,
                 accountId = accountId,
@@ -662,16 +613,15 @@ class ArthlyRepositoryImpl @Inject constructor(
     private suspend fun defaultAccountId(): String =
         dao.getAllAccountsDirect().firstOrNull()?.id ?: BANK_ACCOUNT_ID
 
-    /** The due day inside the cycle's start month, at the end of that day. */
-    private fun dueDateIn(cycleStartMillis: Long, dueDayOfMonth: Int): Long =
-        Calendar.getInstance().apply {
-            timeInMillis = cycleStartMillis
-            set(Calendar.DAY_OF_MONTH, dueDayOfMonth.coerceIn(1, getActualMaximum(Calendar.DAY_OF_MONTH)))
-            set(Calendar.HOUR_OF_DAY, 23)
-            set(Calendar.MINUTE, 59)
-            set(Calendar.SECOND, 59)
-            set(Calendar.MILLISECOND, 999)
-        }.timeInMillis
+    /** The first matching day inside the cycle, at the end of that day, so it is overdue only once passed. */
+    private fun dueMillisIn(cycle: BudgetCycleEntity, dueDayOfMonth: Int): Long {
+        val zone = time.zone()
+        val window = CycleWindow(
+            LedgerDates.toLocalDate(cycle.startDateMillis, zone),
+            LedgerDates.toLocalDate(cycle.endDateMillis, zone)
+        )
+        return LedgerDates.endOfDayMillis(CyclePlanner.dueDateWithin(window, dueDayOfMonth), zone)
+    }
 
     private fun plannedInstance(
         item: PlannedItemEntity,
@@ -723,7 +673,7 @@ class ArthlyRepositoryImpl @Inject constructor(
                     cycleId = cycle.id,
                     categoryKey = sub?.categoryKey ?: CategoryKey.COMMITMENTS.name,
                     accountId = defaultAccountId(),
-                    dueMillis = dueDateIn(cycle.startDateMillis, dueDayOfMonth)
+                    dueMillis = dueMillisIn(cycle, dueDayOfMonth)
                 )
             )
         }
@@ -752,12 +702,14 @@ class ArthlyRepositoryImpl @Inject constructor(
 
             // Only the unpaid instance follows the edit; a paid one records what really happened.
             val cycle = dao.getActiveCycleDirect()
+            // The newest unpaid instance; an older overdue one still records what was owed.
             val unpaid = cycle?.let { c ->
                 dao.getTransactionsForCycleDirect(c.id)
-                    .firstOrNull { it.plannedItemId == id && it.status == TransactionStatus.UNPAID.name }
+                    .filter { it.plannedItemId == id && it.status == TransactionStatus.UNPAID.name }
+                    .maxByOrNull { it.dueDateMillis ?: it.dateMillis }
             }
             if (cycle != null && unpaid != null) {
-                val dueMillis = dueDateIn(cycle.startDateMillis, dueDayOfMonth)
+                val dueMillis = dueMillisIn(cycle, dueDayOfMonth)
                 val taken = dao.getPlannedInstance(id, dueMillis)?.let { it.id != unpaid.id } == true
                 val sub = dao.getAllSubcategoriesDirect().firstOrNull { it.id == subcategoryId }
                 dao.updateTransaction(
@@ -774,15 +726,20 @@ class ArthlyRepositoryImpl @Inject constructor(
         }
     }
 
-    private suspend fun findBillInstance(billId: String): TransactionEntity? {
-        val cycle = dao.getActiveCycleDirect() ?: return null
+    /** A bill's instances in the open cycle, oldest due date first. [billId] is a bill or an instance id. */
+    private suspend fun billInstances(billId: String): List<TransactionEntity> {
+        val cycle = dao.getActiveCycleDirect() ?: return emptyList()
         return dao.getTransactionsForCycleDirect(cycle.id)
-            .firstOrNull { it.plannedItemId == billId || it.id == billId }
+            .filter { it.plannedItemId == billId || it.id == billId }
+            .sortedBy { it.dueDateMillis ?: it.dateMillis }
     }
 
+    private suspend fun instanceToPay(billId: String): TransactionEntity? =
+        billInstances(billId).firstOrNull { it.status == TransactionStatus.UNPAID.name }
+
     override suspend fun markBillPaid(billId: String, paidAmountPaise: Long?, accountId: String?) = write {
-        val billTx = findBillInstance(billId)
-        if (billTx != null && billTx.status != TransactionStatus.PAID.name) {
+        val billTx = instanceToPay(billId)
+        if (billTx != null) {
             dao.updateTransaction(
                 billTx.copy(
                     status = TransactionStatus.PAID.name,
@@ -795,14 +752,14 @@ class ArthlyRepositoryImpl @Inject constructor(
     }
 
     override suspend fun markBillUnpaid(billId: String) = write {
-        findBillInstance(billId)?.let {
+        billInstances(billId).lastOrNull { it.status == TransactionStatus.PAID.name }?.let {
             dao.updateTransaction(it.copy(status = TransactionStatus.UNPAID.name))
         }
         Unit
     }
 
     override suspend fun skipBill(billId: String) = write {
-        findBillInstance(billId)?.let {
+        instanceToPay(billId)?.let {
             dao.updateTransaction(it.copy(status = TransactionStatus.SKIPPED.name))
         }
         Unit
@@ -812,9 +769,9 @@ class ArthlyRepositoryImpl @Inject constructor(
         val item = dao.getAllPlannedItemsDirect().firstOrNull { it.id == id }
         if (item != null) {
             dao.deactivatePlannedItem(id)
-            findBillInstance(id)
-                ?.takeIf { it.status == TransactionStatus.UNPAID.name }
-                ?.let { dao.setTransactionsDeleted(listOf(it.id), true) }
+            billInstances(id)
+                .filter { it.status == TransactionStatus.UNPAID.name }
+                .forEach { dao.setTransactionsDeleted(listOf(it.id), true) }
             releaseAllocation(item.subcategoryId, item.amountPaise)
         }
     }
@@ -1132,7 +1089,7 @@ class ArthlyRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun updatePlanCategorySplits(splitsBps: Map<CategoryKey, Int>) = write {
+    override suspend fun updatePlanCategorySplits(splitsBps: Map<CategoryKey, Int>, applyNow: Boolean) = write {
         if (splitsBps.values.sum() != BudgetEngine.TOTAL_BPS) {
             throw BudgetRuleException("Category allocations must sum to exactly 100%.")
         }
@@ -1142,8 +1099,8 @@ class ArthlyRepositoryImpl @Inject constructor(
             }
         )
 
-        // If an active cycle exists, redistribute cycle category allocations immediately
-        val cycle = dao.getActiveCycleDirect()
+        // Plan edits apply from the next cycle unless the user asks to rewrite the open one too.
+        val cycle = if (applyNow) dao.getActiveCycleDirect() else null
         if (cycle != null) {
             val bpsList = CategoryKey.entries.map { splitsBps[it] ?: it.defaultSplitBps }
             val distributed = BudgetEngine.distributeBasisPoints(cycle.salaryIncomePaise, bpsList)
@@ -1329,7 +1286,4 @@ class ArthlyRepositoryImpl @Inject constructor(
         return sb.toString()
     }
 
-    private companion object {
-        const val DAY_MILLIS = 1000L * 60 * 60 * 24
-    }
 }

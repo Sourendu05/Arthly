@@ -21,7 +21,9 @@ import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -39,11 +41,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.sourendu.arthly.model.domain.CategorySummary
 import com.sourendu.arthly.model.domain.CycleDashboardState
+import com.sourendu.arthly.model.domain.FundSummary
+import com.sourendu.arthly.model.domain.SalaryPreview
+import com.sourendu.arthly.viewmodel.HomeUiState
 import com.sourendu.arthly.model.domain.PaceStatus
 import com.sourendu.arthly.model.domain.toFormattedRupees
 import com.sourendu.arthly.ui.theme.SoftOverspend
@@ -54,24 +60,108 @@ import com.sourendu.arthly.view.components.AllocationDonut
 import com.sourendu.arthly.view.components.BillCard
 import com.sourendu.arthly.view.components.SalaryCreditDialog
 
+/** Everything the salary credit flow needs from outside Home. */
+class SalaryCreditActions(
+    val plannedSalaryPaise: Long,
+    val funds: List<FundSummary>,
+    val loadPreview: suspend (amountPaise: Long, dateMillis: Long?) -> SalaryPreview,
+    val onCredit: (amountPaise: Long, dateMillis: Long?, contributionFundIds: Set<String>) -> Unit,
+    val onUndo: () -> Unit
+)
+
 @Composable
 fun HomeScreen(
-    dashboardState: CycleDashboardState?,
-    onCreditSalary: (amountPaise: Long, contributions: List<Pair<String, Long>>) -> Unit,
+    homeState: HomeUiState,
+    salary: SalaryCreditActions,
     onMarkBillPaid: (billId: String) -> Unit,
     onMarkBillUnpaid: (billId: String) -> Unit,
     onNavigateToBudget: () -> Unit,
     onNavigateToActivity: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    if (dashboardState == null) {
-        Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+    when (homeState) {
+        HomeUiState.Loading -> Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
         }
-        return
+        HomeUiState.NoCycle -> NoCycleContent(salary, modifier)
+        is HomeUiState.Ready -> HomeContent(
+            dashboardState = homeState.dashboard,
+            salary = salary,
+            onMarkBillPaid = onMarkBillPaid,
+            onMarkBillUnpaid = onMarkBillUnpaid,
+            onNavigateToBudget = onNavigateToBudget,
+            onNavigateToActivity = onNavigateToActivity,
+            modifier = modifier
+        )
+    }
+}
+
+@Composable
+private fun NoCycleContent(salary: SalaryCreditActions, modifier: Modifier = Modifier) {
+    var showSalaryDialog by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(32.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = Icons.Default.CalendarToday,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.size(40.dp)
+        )
+        Text(
+            text = "No active salary cycle",
+            style = MaterialTheme.typography.titleLarge,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            text = "Credit your salary to start a cycle and see what is left to spend.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+        Button(onClick = { showSalaryDialog = true }, shape = RoundedCornerShape(12.dp)) {
+            Text("Credit salary")
+        }
     }
 
+    if (showSalaryDialog) {
+        SalaryCreditDialog(
+            initialSalaryPaise = salary.plannedSalaryPaise,
+            funds = salary.funds,
+            loadPreview = salary.loadPreview,
+            onDismiss = { showSalaryDialog = false },
+            onConfirmCredit = salary.onCredit
+        )
+    }
+}
+
+private fun cycleStatusText(state: CycleDashboardState): String {
+    val overdue = state.salaryOverdueDays
+    return when {
+        overdue == null -> if (state.daysRemaining == 1) "1 day left" else "${state.daysRemaining} days left"
+        overdue == 0 -> "Salary due today"
+        overdue == 1 -> "Salary is 1 day late"
+        else -> "Salary is $overdue days late"
+    }
+}
+
+@Composable
+private fun HomeContent(
+    dashboardState: CycleDashboardState,
+    salary: SalaryCreditActions,
+    onMarkBillPaid: (billId: String) -> Unit,
+    onMarkBillUnpaid: (billId: String) -> Unit,
+    onNavigateToBudget: () -> Unit,
+    onNavigateToActivity: () -> Unit,
+    modifier: Modifier = Modifier
+) {
     var showSalaryDialog by remember { mutableStateOf(false) }
+    var confirmUndo by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -107,9 +197,9 @@ fun HomeScreen(
                     )
                 }
                 Text(
-                    text = "${dashboardState.daysRemaining} days left",
+                    text = cycleStatusText(dashboardState),
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = if (dashboardState.salaryOverdueDays != null) SoftWarning else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
@@ -137,6 +227,12 @@ fun HomeScreen(
                         fontWeight = FontWeight.Bold
                     )
                 }
+            }
+        }
+
+        if (dashboardState.canUndoSalaryCredit) {
+            TextButton(onClick = { confirmUndo = true }, modifier = Modifier.align(Alignment.End)) {
+                Text("Undo salary credit")
             }
         }
 
@@ -334,9 +430,8 @@ fun HomeScreen(
             }
         }
 
-        // 5. Next Urgent Bill (If any)
-        val nextDueBill = dashboardState.upcomingBills.firstOrNull { !it.isPaid }
-        if (nextDueBill != null) {
+        // 5. The next unpaid bills, most urgent first
+        if (dashboardState.upcomingBills.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -344,7 +439,7 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Upcoming Bill",
+                        text = "Bills Due",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -357,12 +452,16 @@ fun HomeScreen(
                     )
                 }
 
-                BillCard(
-                    bill = nextDueBill,
-                    onTogglePaid = { isPaid ->
-                        if (isPaid) onMarkBillPaid(nextDueBill.id) else onMarkBillUnpaid(nextDueBill.id)
-                    }
-                )
+                dashboardState.upcomingBills.forEach { bill ->
+                    // An exact instance id, so an overdue bill and this month's are paid one at a time.
+                    val instanceId = bill.transactionId ?: bill.id
+                    BillCard(
+                        bill = bill,
+                        onTogglePaid = { isPaid ->
+                            if (isPaid) onMarkBillPaid(instanceId) else onMarkBillUnpaid(instanceId)
+                        }
+                    )
+                }
             }
         }
 
@@ -371,13 +470,26 @@ fun HomeScreen(
 
     if (showSalaryDialog) {
         SalaryCreditDialog(
-            initialSalaryPaise = dashboardState.salaryIncomePaise,
-            funds = dashboardState.fundProfiles,
+            initialSalaryPaise = salary.plannedSalaryPaise.takeIf { it > 0 } ?: dashboardState.salaryIncomePaise,
+            funds = salary.funds,
+            loadPreview = salary.loadPreview,
             onDismiss = { showSalaryDialog = false },
-            onConfirmCredit = { amount, contributions ->
-                onCreditSalary(amount, contributions)
-                showSalaryDialog = false
-            }
+            onConfirmCredit = salary.onCredit
+        )
+    }
+
+    if (confirmUndo) {
+        AlertDialog(
+            onDismissRequest = { confirmUndo = false },
+            title = { Text("Undo this salary credit?") },
+            text = { Text("The new cycle is removed and the previous one reopens, as it was before you credited.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmUndo = false
+                    salary.onUndo()
+                }) { Text("Undo") }
+            },
+            dismissButton = { TextButton(onClick = { confirmUndo = false }) { Text("Keep") } }
         )
     }
 }
