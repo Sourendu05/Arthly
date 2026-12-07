@@ -23,7 +23,6 @@ import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -32,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,9 +48,8 @@ import androidx.compose.ui.unit.sp
 import com.sourendu.arthly.model.domain.CategorySummary
 import com.sourendu.arthly.model.domain.CycleDashboardState
 import com.sourendu.arthly.model.domain.FundSummary
-import com.sourendu.arthly.model.domain.SalaryPreview
-import com.sourendu.arthly.viewmodel.HomeUiState
 import com.sourendu.arthly.model.domain.PaceStatus
+import com.sourendu.arthly.model.domain.SalaryPreview
 import com.sourendu.arthly.model.domain.toFormattedRupees
 import com.sourendu.arthly.ui.theme.SoftOverspend
 import com.sourendu.arthly.ui.theme.SoftSuccess
@@ -59,6 +58,7 @@ import com.sourendu.arthly.ui.theme.getCategoryColor
 import com.sourendu.arthly.view.components.AllocationDonut
 import com.sourendu.arthly.view.components.BillCard
 import com.sourendu.arthly.view.components.SalaryCreditDialog
+import com.sourendu.arthly.viewmodel.HomeUiState
 
 /** Everything the salary credit flow needs from outside Home. */
 class SalaryCreditActions(

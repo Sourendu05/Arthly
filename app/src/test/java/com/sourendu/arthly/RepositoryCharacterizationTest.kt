@@ -4,9 +4,9 @@ import app.cash.turbine.test
 import com.google.common.truth.Truth.assertThat
 import com.sourendu.arthly.model.domain.AccountType
 import com.sourendu.arthly.model.domain.CategoryKey
-import com.sourendu.arthly.model.repository.AccountRepositoryImpl
 import com.sourendu.arthly.model.domain.TransactionStatus
 import com.sourendu.arthly.model.domain.TransactionType
+import com.sourendu.arthly.model.repository.AccountRepositoryImpl
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Test
