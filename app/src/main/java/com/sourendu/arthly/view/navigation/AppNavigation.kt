@@ -28,18 +28,21 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -50,11 +53,17 @@ import com.sourendu.arthly.view.components.AddTransactionSheet
 import com.sourendu.arthly.view.screens.ActivityScreen
 import com.sourendu.arthly.view.screens.BudgetScreen
 import com.sourendu.arthly.view.screens.HomeScreen
-import com.sourendu.arthly.view.screens.SalaryCreditActions
 import com.sourendu.arthly.view.screens.OnboardingScreen
+import com.sourendu.arthly.view.screens.SalaryCreditActions
 import com.sourendu.arthly.view.screens.TransactionsScreen
-import com.sourendu.arthly.viewmodel.ArthlyViewModel
-import kotlinx.coroutines.flow.collectLatest
+import com.sourendu.arthly.viewmodel.ActivityViewModel
+import com.sourendu.arthly.viewmodel.AddTransactionViewModel
+import com.sourendu.arthly.viewmodel.AppViewModel
+import com.sourendu.arthly.viewmodel.BudgetViewModel
+import com.sourendu.arthly.viewmodel.HomeViewModel
+import com.sourendu.arthly.viewmodel.OnboardingViewModel
+import com.sourendu.arthly.viewmodel.TransactionsViewModel
+import com.sourendu.arthly.viewmodel.UiEvent
 
 data class BottomNavItem(
     val route: Screen,
@@ -62,37 +71,48 @@ data class BottomNavItem(
     val icon: ImageVector
 )
 
+private const val BILLS_TAB = 0
+
+/** Switches between the bottom-bar tabs, keeping each one's state. */
+private fun NavHostController.navigateToTab(route: Screen) {
+    navigate(route) {
+        popUpTo(graph.findStartDestination().id) { saveState = true }
+        launchSingleTop = true
+        restoreState = true
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AppNavigation(viewModel: ArthlyViewModel = hiltViewModel()) {
+fun AppNavigation(
+    appViewModel: AppViewModel = hiltViewModel(),
+    // The sheet and the add dialogs open over the tabs, so their state lives with the host.
+    addTransactionViewModel: AddTransactionViewModel = hiltViewModel(),
+    hostActivityViewModel: ActivityViewModel = hiltViewModel()
+) {
     val navController = rememberNavController()
-    val isSetupCompleted by viewModel.isSetupCompleted.collectAsState()
-    val dashboardState by viewModel.dashboardState.collectAsState()
-    val homeState by viewModel.homeState.collectAsState()
-    val plan by viewModel.plan.collectAsState()
-    val filteredTransactions by viewModel.filteredTransactions.collectAsState()
-    val plannedBills by viewModel.plannedItems.collectAsState()
-    val funds by viewModel.funds.collectAsState()
-    val accounts by viewModel.accounts.collectAsState()
-    val searchQuery by viewModel.searchQuery.collectAsState()
-    val selectedCatFilter by viewModel.selectedFilterCategory.collectAsState()
-    val activityTab by viewModel.activityTabIndex.collectAsState()
+    val isSetupCompleted by appViewModel.isSetupCompleted.collectAsStateWithLifecycle()
+    // Collected here so both are already loaded when a sheet or dialog first opens.
+    val addState by addTransactionViewModel.uiState.collectAsStateWithLifecycle()
+    val hostActivityState by hostActivityViewModel.uiState.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var showAddTransactionSheet by remember { mutableStateOf(false) }
     var showAddBillDialog by remember { mutableStateOf(false) }
     var showAddGoalDialog by remember { mutableStateOf(false) }
+    var activityTab by rememberSaveable { mutableIntStateOf(BILLS_TAB) }
 
     LaunchedEffect(Unit) {
-        viewModel.snackbarMessage.collectLatest { message ->
+        // `collect`, so messages queue behind one another instead of replacing each other.
+        appViewModel.events.collect { event ->
+            val undoable = event as? UiEvent.TransactionsDeleted
             val result = snackbarHostState.showSnackbar(
-                message = message,
-                // Only a delete offers Undo; other messages may mention the word.
-                actionLabel = if (message.endsWith(ArthlyViewModel.UNDO_HINT)) "Undo" else null,
+                message = event.text,
+                actionLabel = if (undoable != null) "Undo" else null,
                 duration = SnackbarDuration.Short
             )
-            if (result == SnackbarResult.ActionPerformed) {
-                viewModel.undoDelete()
+            if (result == SnackbarResult.ActionPerformed && undoable != null) {
+                appViewModel.undoDelete(undoable.ids)
             }
         }
     }
@@ -133,17 +153,7 @@ fun AppNavigation(viewModel: ArthlyViewModel = hiltViewModel()) {
                         val isSelected = currentDestination?.hasRoute(item.route::class) == true
                         NavigationBarItem(
                             selected = isSelected,
-                            onClick = {
-                                if (!isSelected) {
-                                    navController.navigate(item.route) {
-                                        popUpTo(navController.graph.findStartDestination().id) {
-                                            saveState = true
-                                        }
-                                        launchSingleTop = true
-                                        restoreState = true
-                                    }
-                                }
-                            },
+                            onClick = { if (!isSelected) navController.navigateToTab(item.route) },
                             icon = { Icon(item.icon, contentDescription = item.title) },
                             label = { Text(item.title) },
                             colors = NavigationBarItemDefaults.colors(
@@ -160,14 +170,10 @@ fun AppNavigation(viewModel: ArthlyViewModel = hiltViewModel()) {
             if (showBottomBarAndFab) {
                 FloatingActionButton(
                     onClick = {
-                        if (isActivityScreen) {
-                            if (activityTab == 0) {
-                                showAddBillDialog = true
-                            } else {
-                                showAddGoalDialog = true
-                            }
-                        } else {
-                            showAddTransactionSheet = true
+                        when {
+                            !isActivityScreen -> showAddTransactionSheet = true
+                            activityTab == BILLS_TAB -> showAddBillDialog = true
+                            else -> showAddGoalDialog = true
                         }
                     },
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -175,9 +181,11 @@ fun AppNavigation(viewModel: ArthlyViewModel = hiltViewModel()) {
                 ) {
                     Icon(
                         imageVector = Icons.Default.Add,
-                        contentDescription = if (isActivityScreen) {
-                            if (activityTab == 0) "Add Bill" else "Add Goal"
-                        } else "Add Transaction"
+                        contentDescription = when {
+                            !isActivityScreen -> "Add Transaction"
+                            activityTab == BILLS_TAB -> "Add Bill"
+                            else -> "Add Goal"
+                        }
                     )
                 }
             }
@@ -193,10 +201,11 @@ fun AppNavigation(viewModel: ArthlyViewModel = hiltViewModel()) {
             popExitTransition = { fadeOut(animationSpec = tween(200)) }
         ) {
             composable<Screen.Onboarding> {
+                val viewModel: OnboardingViewModel = hiltViewModel()
                 OnboardingScreen(
                     onComplete = { salaryPaise, salaryDay, startDateMillis, onResult ->
                         // Move on only once the cycle really exists.
-                        viewModel.completeOnboarding(salaryPaise, salaryDay, startDateMillis) { success ->
+                        viewModel.complete(salaryPaise, salaryDay, startDateMillis) { success ->
                             onResult(success)
                             if (success) {
                                 navController.navigate(Screen.Home) {
@@ -209,163 +218,96 @@ fun AppNavigation(viewModel: ArthlyViewModel = hiltViewModel()) {
             }
 
             composable<Screen.Home> {
+                val viewModel: HomeViewModel = hiltViewModel()
+                val state by viewModel.uiState.collectAsStateWithLifecycle()
                 HomeScreen(
-                    homeState = homeState,
+                    homeState = state.home,
                     salary = SalaryCreditActions(
-                        plannedSalaryPaise = plan?.monthlySalaryPaise ?: 0L,
-                        // From the funds list, which exists even when no cycle is open.
-                        funds = funds,
-                        loadPreview = { amount, date -> viewModel.previewSalaryCredit(amount, date) },
-                        onCredit = { amount, date, fundIds -> viewModel.creditSalary(amount, date, fundIds) },
-                        onUndo = { viewModel.undoSalaryCredit() }
+                        plannedSalaryPaise = state.plannedSalaryPaise,
+                        funds = state.funds,
+                        loadPreview = viewModel::previewSalaryCredit,
+                        onCredit = viewModel::creditSalary,
+                        onUndo = viewModel::undoSalaryCredit
                     ),
-                    onMarkBillPaid = { billId ->
-                        viewModel.markBillPaid(billId)
-                    },
-                    onMarkBillUnpaid = { billId ->
-                        viewModel.markBillUnpaid(billId)
-                    },
-                    onNavigateToBudget = {
-                        navController.navigate(Screen.Budget) {
-                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    },
-                    onNavigateToActivity = {
-                        navController.navigate(Screen.Activity) {
-                            popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                            launchSingleTop = true
-                            restoreState = true
-                        }
-                    }
+                    onMarkBillPaid = { viewModel.setBillPaid(it, true) },
+                    onMarkBillUnpaid = { viewModel.setBillPaid(it, false) },
+                    onNavigateToBudget = { navController.navigateToTab(Screen.Budget) },
+                    onNavigateToActivity = { navController.navigateToTab(Screen.Activity) }
                 )
             }
 
             composable<Screen.Budget> {
+                val viewModel: BudgetViewModel = hiltViewModel()
+                val state by viewModel.uiState.collectAsStateWithLifecycle()
                 BudgetScreen(
-                    dashboardState = dashboardState,
-                    plan = plan,
-                    onRemoveSubcategory = { subId ->
-                        viewModel.removeSubcategory(subId)
-                    },
-                    onUpdatePlanSplits = { newSplits, applyNow ->
-                        viewModel.updatePlanCategorySplits(newSplits, applyNow)
-                    }
+                    dashboardState = state.dashboard,
+                    plan = state.plan,
+                    onRemoveSubcategory = viewModel::removeSubcategory,
+                    onUpdatePlanSplits = viewModel::updatePlan
                 )
             }
 
             composable<Screen.Activity> {
-                val categories = dashboardState?.categories ?: emptyList()
+                val viewModel: ActivityViewModel = hiltViewModel()
+                val state by viewModel.uiState.collectAsStateWithLifecycle()
                 ActivityScreen(
-                    plannedBills = plannedBills,
-                    funds = funds,
-                    categories = categories,
+                    plannedBills = state.bills,
+                    funds = state.funds,
+                    categories = state.categories,
                     activeTab = activityTab,
-                    onTabChange = { viewModel.setActivityTabIndex(it) },
-                    onToggleBillPaid = { billId, isPaid ->
-                        if (isPaid) viewModel.markBillPaid(billId) else viewModel.markBillUnpaid(billId)
-                    },
-                    onEditPlannedBill = { id, catKey, name, amount, day ->
-                        if (id != null) {
-                            viewModel.updatePlannedBillDirect(id, catKey, name, amount, day)
-                        } else {
-                            viewModel.addPlannedBillDirect(catKey, name, amount, day)
-                        }
-                    },
-                    onDeletePlannedBill = { billId ->
-                        viewModel.deletePlannedItem(billId)
-                    },
-                    onDeleteGoal = { fundId ->
-                        viewModel.removeGoalOrReserve(fundId)
-                    },
-                    onEditGoal = { id, catKey, name, monthly, target ->
-                        if (id != null) {
-                            viewModel.updateGoalDirect(id, catKey, name, monthly, target)
-                        } else {
-                            viewModel.addGoalDirect(catKey, name, monthly, target)
-                        }
-                    },
-                    onToggleGoalPaid = { fundId, isPaid ->
-                        if (isPaid) viewModel.markGoalPaid(fundId) else viewModel.markGoalUnpaid(fundId)
-                    }
+                    onTabChange = { activityTab = it },
+                    onToggleBillPaid = viewModel::setBillPaid,
+                    onEditPlannedBill = viewModel::saveBill,
+                    onDeletePlannedBill = viewModel::deleteBill,
+                    onDeleteGoal = viewModel::deleteGoal,
+                    onEditGoal = viewModel::saveGoal,
+                    onToggleGoalPaid = viewModel::setGoalContributed
                 )
             }
 
             composable<Screen.Transactions> {
+                val viewModel: TransactionsViewModel = hiltViewModel()
+                val state by viewModel.uiState.collectAsStateWithLifecycle()
                 TransactionsScreen(
-                    transactions = filteredTransactions,
-                    searchQuery = searchQuery,
-                    onSearchQueryChange = { viewModel.setSearchQuery(it) },
-                    selectedCategory = selectedCatFilter,
-                    onCategoryFilterChange = { viewModel.setFilterCategory(it) },
-                    onDeleteTransactions = { viewModel.deleteTransactions(it) }
+                    transactions = state.transactions,
+                    searchQuery = state.searchQuery,
+                    onSearchQueryChange = viewModel::setSearchQuery,
+                    selectedCategory = state.selectedCategory,
+                    onCategoryFilterChange = viewModel::setCategory,
+                    onDeleteTransactions = viewModel::delete
                 )
             }
         }
     }
 
-    val categories = dashboardState?.categories ?: emptyList()
-
     // Add Transaction Sheet (Home, Budget, Transactions tabs)
     if (showAddTransactionSheet) {
         AddTransactionSheet(
-            categories = categories,
-            accounts = accounts,
-            funds = funds,
-            earliestDateMillis = dashboardState?.startDateMillis ?: 0L,
+            categories = addState.categories,
+            accounts = addState.accounts,
+            funds = addState.funds,
+            earliestDateMillis = addState.earliestDateMillis,
             onDismiss = { showAddTransactionSheet = false },
-            onAddNewSubcategory = { catKey, name, allocatedPaise, onCreated ->
-                viewModel.addSubcategory(
-                    categoryKey = catKey,
-                    name = name,
-                    allocatedPaise = allocatedPaise,
-                    isRecurring = false,
-                    onCreated = onCreated
-                )
-            },
-            onSaveTransaction = { type, amount, subId, accId, status, note, fundId, dateMillis ->
-                viewModel.addTransaction(
-                    type = type,
-                    amountPaise = amount,
-                    subcategoryId = subId,
-                    accountId = accId,
-                    status = status,
-                    dateMillis = dateMillis,
-                    note = note,
-                    fundingSourceId = fundId
-                )
-            }
+            onAddNewSubcategory = addTransactionViewModel::createSubcategory,
+            onSaveTransaction = addTransactionViewModel::save
         )
     }
 
     // Add Bill Dialog (Context-Aware FAB on Activity -> Planned Bills tab)
     if (showAddBillDialog) {
         AddEditBillDialog(
-            categories = categories,
+            categories = hostActivityState.categories,
             onDismiss = { showAddBillDialog = false },
-            onSave = { id, catKey, name, amountPaise, day ->
-                if (id != null) {
-                    viewModel.updatePlannedBillDirect(id, catKey, name, amountPaise, day)
-                } else {
-                    viewModel.addPlannedBillDirect(catKey, name, amountPaise, day)
-                }
-            }
+            onSave = hostActivityViewModel::saveBill
         )
     }
 
     // Add Goal Dialog (Context-Aware FAB on Activity -> Funds & Goals tab)
     if (showAddGoalDialog) {
         AddGoalDialog(
-            categories = categories,
+            categories = hostActivityState.categories,
             onDismiss = { showAddGoalDialog = false },
-            onSave = { id, catKey, name, monthlyAmountPaise, targetAmountPaise ->
-                if (id != null) {
-                    viewModel.updateGoalDirect(id, catKey, name, monthlyAmountPaise, targetAmountPaise)
-                } else {
-                    viewModel.addGoalDirect(catKey, name, monthlyAmountPaise, targetAmountPaise)
-                }
-            }
+            onSave = hostActivityViewModel::saveGoal
         )
     }
 }

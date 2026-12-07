@@ -84,7 +84,7 @@ class GoldenMonthTest : LedgerTestBase() {
 
         // Rent and internet are due again, unpaid, at their planned amounts. Nothing is overdue yet.
         val instances = dao.getTransactionsForCycleDirect(secondCycle)
-            .filter { it.status == TransactionStatus.UNPAID.name }
+            .filter { it.status == TransactionStatus.UNPAID }
         assertThat(instances.map { it.amountPaise }).containsExactly(1_400_000L, 79_900L)
         assertThat(instances.all { it.movedFromCycleId == null }).isTrue()
         assertThat(sub(CategoryKey.ESSENTIALS, "Rent").leftPaise).isEqualTo(0L)

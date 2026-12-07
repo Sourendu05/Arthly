@@ -11,7 +11,6 @@ import com.sourendu.arthly.model.domain.CategoryKey
 import com.sourendu.arthly.model.domain.TimeProvider
 import com.sourendu.arthly.model.domain.TransactionStatus
 import com.sourendu.arthly.model.domain.TransactionType
-import com.sourendu.arthly.model.repository.ArthlyRepositoryImpl
 import kotlinx.coroutines.flow.first
 import org.junit.After
 import org.junit.Before
@@ -37,7 +36,7 @@ abstract class LedgerTestBase {
 
     protected lateinit var db: ArthlyDatabase
     protected lateinit var dao: ArthlyDao
-    protected lateinit var repo: ArthlyRepositoryImpl
+    protected lateinit var repo: TestLedger
 
     @Before
     fun setUp() {
@@ -45,7 +44,7 @@ abstract class LedgerTestBase {
             .allowMainThreadQueries()
             .build()
         dao = db.dao()
-        repo = ArthlyRepositoryImpl(db, time)
+        repo = TestLedger.create(db, time)
     }
 
     @After

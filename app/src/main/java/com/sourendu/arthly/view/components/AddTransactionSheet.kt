@@ -59,7 +59,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.sourendu.arthly.model.database.AccountEntity
+import com.sourendu.arthly.model.domain.Account
 import com.sourendu.arthly.model.domain.CategoryKey
 import com.sourendu.arthly.model.domain.CategorySummary
 import com.sourendu.arthly.model.domain.FundSummary
@@ -79,7 +79,7 @@ import kotlin.math.max
 @Composable
 fun AddTransactionSheet(
     categories: List<CategorySummary>,
-    accounts: List<AccountEntity>,
+    accounts: List<Account>,
     funds: List<FundSummary>,
     /** The day the open cycle began; nothing can be recorded before it. */
     earliestDateMillis: Long,

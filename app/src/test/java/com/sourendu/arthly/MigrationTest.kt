@@ -10,6 +10,8 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.google.common.truth.Truth.assertThat
 import com.sourendu.arthly.model.database.ArthlyDatabase
 import com.sourendu.arthly.model.database.Migrations
+import com.sourendu.arthly.model.domain.CategoryKey
+import com.sourendu.arthly.model.domain.TransactionKind
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Rule
@@ -61,20 +63,20 @@ class MigrationTest {
             // Nothing live was lost; only the unpaid duplicate bill instance is gone.
             assertThat(txs.keys).containsExactly("salary", "orphanSub", "deletedBill", "fromGoneFund", "paidBill", "contrib")
 
-            assertThat(txs.getValue("salary").kind).isEqualTo("SALARY")
+            assertThat(txs.getValue("salary").kind).isEqualTo(TransactionKind.SALARY)
             assertThat(txs.getValue("salary").subcategoryId).isNull()
             assertThat(txs.getValue("salary").categoryKeySnapshot).isNull()
 
             assertThat(subs.getValue("gone_sub").isArchived).isTrue()
-            assertThat(txs.getValue("orphanSub").categoryKeySnapshot).isEqualTo("LIFESTYLE")
+            assertThat(txs.getValue("orphanSub").categoryKeySnapshot).isEqualTo(CategoryKey.LIFESTYLE)
 
             assertThat(txs.getValue("deletedBill").plannedItemId).isNull()
-            assertThat(txs.getValue("deletedBill").kind).isEqualTo("USER")
+            assertThat(txs.getValue("deletedBill").kind).isEqualTo(TransactionKind.USER)
 
             assertThat(txs.getValue("fromGoneFund").fundingSourceId).isEqualTo("gone_fund")
             assertThat(dao.getActiveFundsDirect().map { it.id }).containsExactly("fund1")
 
-            assertThat(txs.getValue("paidBill").kind).isEqualTo("PLANNED")
+            assertThat(txs.getValue("paidBill").kind).isEqualTo(TransactionKind.PLANNED)
             assertThat(txs.getValue("contrib").fundId).isEqualTo("fund1")
 
             // Balances come from the ledger, not from the drifted stored totals (999 and 777).

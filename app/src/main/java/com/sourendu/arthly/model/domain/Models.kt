@@ -44,11 +44,7 @@ enum class CategoryKey(
         verb = "Invested",
         description = "SIPs, stocks & investments",
         defaultSplitBps = 2000 // 20%
-    );
-
-    companion object {
-        fun fromKey(key: String): CategoryKey = entries.firstOrNull { it.name.equals(key, ignoreCase = true) } ?: ESSENTIALS
-    }
+    )
 }
 
 enum class CategoryBehaviour {
@@ -105,22 +101,35 @@ enum class PaceStatus {
     OVER_PACED   // Spending faster than days remaining; caution
 }
 
-data class CategorySummary(
-    val key: CategoryKey,
-    val allocatedPaise: Long,
-    val carriedInPaise: Long,
-    val movedInPaise: Long,
-    val movedOutPaise: Long,
-    val paidPaise: Long,
-    val pendingPaise: Long,
-    val subcategories: List<SubcategorySummary>
-) {
-    val totalAvailablePaise: Long get() = allocatedPaise + carriedInPaise + movedInPaise - movedOutPaise
-    val leftPaise: Long get() = totalAvailablePaise - paidPaise - pendingPaise
+/** The figures every budget line shares, derived from one formula: [BudgetEngine.calculateLeft]. */
+interface BudgetFigures {
+    val allocatedPaise: Long
+    val carriedInPaise: Long
+    val movedInPaise: Long
+    val movedOutPaise: Long
+    val paidPaise: Long
+    val pendingPaise: Long
+
+    val totalAvailablePaise: Long
+        get() = BudgetEngine.calculateLeft(allocatedPaise, carriedInPaise, movedInPaise, movedOutPaise)
+    val leftPaise: Long
+        get() = BudgetEngine.calculateLeft(
+            allocatedPaise, carriedInPaise, movedInPaise, movedOutPaise, paidPaise, pendingPaise
+        )
     val isOverspent: Boolean get() = leftPaise < 0
     val overspentPaise: Long get() = if (leftPaise < 0) -leftPaise else 0L
-    val spentPercentage: Float get() = if (totalAvailablePaise > 0) ((paidPaise + pendingPaise).toFloat() / totalAvailablePaise).coerceIn(0f, 2f) else 0f
 }
+
+data class CategorySummary(
+    val key: CategoryKey,
+    override val allocatedPaise: Long,
+    override val carriedInPaise: Long,
+    override val movedInPaise: Long,
+    override val movedOutPaise: Long,
+    override val paidPaise: Long,
+    override val pendingPaise: Long,
+    val subcategories: List<SubcategorySummary>
+) : BudgetFigures
 
 data class SubcategorySummary(
     val id: String,
@@ -128,20 +137,14 @@ data class SubcategorySummary(
     val name: String,
     val isGeneral: Boolean,
     val isRecurring: Boolean = true,
-    val allocatedPaise: Long,
-    val carriedInPaise: Long,
-    val movedInPaise: Long,
-    val movedOutPaise: Long,
-    val paidPaise: Long,
-    val pendingPaise: Long,
+    override val allocatedPaise: Long,
+    override val carriedInPaise: Long,
+    override val movedInPaise: Long,
+    override val movedOutPaise: Long,
+    override val paidPaise: Long,
+    override val pendingPaise: Long,
     val rolloverPolicy: RolloverPolicy
-) {
-    val totalAvailablePaise: Long get() = allocatedPaise + carriedInPaise + movedInPaise - movedOutPaise
-    val leftPaise: Long get() = totalAvailablePaise - paidPaise - pendingPaise
-    val isOverspent: Boolean get() = leftPaise < 0
-    val overspentPaise: Long get() = if (leftPaise < 0) -leftPaise else 0L
-    val spentPercentage: Float get() = if (totalAvailablePaise > 0) ((paidPaise + pendingPaise).toFloat() / totalAvailablePaise).coerceIn(0f, 2f) else 0f
-}
+) : BudgetFigures
 
 data class CycleDashboardState(
     val cycleId: String,
@@ -188,6 +191,8 @@ data class PlanSummary(
     val salaryDay: Int,
     val splitsBps: Map<CategoryKey, Int>
 )
+
+data class Account(val id: String, val name: String, val type: AccountType)
 
 data class BillItem(
     val id: String,

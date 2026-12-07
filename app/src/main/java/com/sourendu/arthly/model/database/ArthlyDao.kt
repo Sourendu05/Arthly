@@ -5,12 +5,13 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
+import com.sourendu.arthly.model.domain.CategoryKey
 import kotlinx.coroutines.flow.Flow
 
 /** Spending of one subcategory in one cycle, split by the category it was recorded under. */
 data class SpendAggregate(
     val subcategoryId: String?,
-    val categoryKey: String,
+    val categoryKey: CategoryKey,
     val paidPaise: Long,
     val pendingPaise: Long
 )

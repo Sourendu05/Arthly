@@ -2,7 +2,9 @@ package com.sourendu.arthly
 
 import app.cash.turbine.test
 import com.google.common.truth.Truth.assertThat
+import com.sourendu.arthly.model.domain.AccountType
 import com.sourendu.arthly.model.domain.CategoryKey
+import com.sourendu.arthly.model.repository.AccountRepositoryImpl
 import com.sourendu.arthly.model.domain.TransactionStatus
 import com.sourendu.arthly.model.domain.TransactionType
 import kotlinx.coroutines.flow.first
@@ -24,10 +26,26 @@ class RepositoryCharacterizationTest : LedgerTestBase() {
             .inOrder()
 
         val income = dao.getAllTransactionsDirect().single()
-        assertThat(income.type).isEqualTo(TransactionType.INCOME.name)
+        assertThat(income.type).isEqualTo(TransactionType.INCOME)
         assertThat(income.amountPaise).isEqualTo(SALARY)
         assertThat(income.categoryKeySnapshot).isNull()
         assertThat(balance(BANK)).isEqualTo(SALARY)
+    }
+
+    @Test
+    fun leftoverRowsWithUnknownEnumNames_doNotStopTheAppOpening() = runTest {
+        onboard()
+        // The first version offered a credit-card account; its row may still be on a device.
+        db.openHelper.writableDatabase.apply {
+            execSQL("INSERT INTO accounts (id, name, type, openingBalancePaise) VALUES ('acc_cc', 'Credit Card', 'CREDIT_CARD', 0)")
+            execSQL("UPDATE categories SET behaviour = 'SOMETHING_OLD' WHERE `key` = 'ESSENTIALS'")
+        }
+
+        val accounts = AccountRepositoryImpl(db).getAccounts().first()
+        assertThat(accounts.single { it.id == "acc_cc" }.type).isEqualTo(AccountType.BANK_ACCOUNT)
+        assertThat(dashboard().salaryIncomePaise).isEqualTo(SALARY)
+        repo.ensureSeeded()
+        assertThat(dao.getAllCategoriesDirect()).hasSize(5)
     }
 
     @Test

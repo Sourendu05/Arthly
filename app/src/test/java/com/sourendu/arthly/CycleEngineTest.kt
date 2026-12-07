@@ -142,7 +142,7 @@ class CycleEngineTest : LedgerTestBase() {
         val newCycle = repo.creditSalary(SALARY, contributionFundIds = setOf(emergency, sip))
 
         val contributions = dao.getTransactionsForCycleDirect(newCycle)
-            .filter { it.type == TransactionType.CONTRIBUTION.name }
+            .filter { it.type == TransactionType.CONTRIBUTION }
         assertThat(contributions.associate { it.fundId to it.amountPaise })
             .containsExactly(emergency, 100_000L, sip, 250_000L)
         assertThat(fundBalance(emergency)).isEqualTo(100_000L)
@@ -238,7 +238,7 @@ class CycleEngineTest : LedgerTestBase() {
         val instances = dao.getTransactionsForCycleDirect(secondCycle).filter { it.plannedItemId == rentId }
         assertThat(instances).hasSize(2)
         assertThat(instances.count { it.movedFromCycleId == firstCycle }).isEqualTo(1)
-        assertThat(instances.all { it.status == TransactionStatus.UNPAID.name }).isTrue()
+        assertThat(instances.all { it.status == TransactionStatus.UNPAID }).isTrue()
         assertThat(dashboard().alerts).contains("1 bill is overdue.")
         // The unpaid month is still owed, so its budget carries too and nothing is overspent.
         assertThat(essentialsSub("Rent").leftPaise).isEqualTo(0L)
@@ -253,10 +253,10 @@ class CycleEngineTest : LedgerTestBase() {
         val cycle = dashboard().cycleId
         dao.insertPlanSubAllocations(
             listOf(dao.getPlanSubAllocationsDirect().first { it.subcategoryId == otherId }
-                .copy(rolloverPolicy = RolloverPolicy.CARRY_FORWARD.name))
+                .copy(rolloverPolicy = RolloverPolicy.CARRY_FORWARD))
         )
         dao.updateSubBudget(
-            dao.getSubBudget(cycle, otherId)!!.copy(rolloverPolicy = RolloverPolicy.CARRY_FORWARD.name)
+            dao.getSubBudget(cycle, otherId)!!.copy(rolloverPolicy = RolloverPolicy.CARRY_FORWARD)
         )
         add(TransactionType.EXPENSE, 50_000L, otherId)
 
@@ -277,7 +277,7 @@ class CycleEngineTest : LedgerTestBase() {
         val shared = dao.getAllSubcategoriesDirect().filter { it.isGeneral || it.name == "Other" }
         assertThat(shared).isNotEmpty()
         shared.forEach { sub ->
-            assertThat(plan.first { it.subcategoryId == sub.id }.rolloverPolicy).isEqualTo(RolloverPolicy.RESET.name)
+            assertThat(plan.first { it.subcategoryId == sub.id }.rolloverPolicy).isEqualTo(RolloverPolicy.RESET)
         }
     }
 
@@ -306,7 +306,7 @@ class CycleEngineTest : LedgerTestBase() {
         repo.creditSalary(SALARY)
         // Nothing is linked, so nothing is swept and nothing is invented.
         assertThat(fundBalance(fundId)).isEqualTo(0L)
-        assertThat(dao.getEveryTransactionInCycle(firstCycle).none { it.kind == TransactionKind.ROLLOVER.name }).isTrue()
+        assertThat(dao.getEveryTransactionInCycle(firstCycle).none { it.kind == TransactionKind.ROLLOVER }).isTrue()
 
         // Link the fund, then close another cycle.
         val plan = dao.getPlanSubAllocationsDirect().first { it.subcategoryId == groceries }
@@ -318,7 +318,7 @@ class CycleEngineTest : LedgerTestBase() {
 
         // 5,000 allocated, 1,000 spent: 4,000 goes into the fund, recorded in the cycle it came from.
         assertThat(fundBalance(fundId)).isEqualTo(400_000L)
-        val sweep = dao.getEveryTransactionInCycle(secondCycle).single { it.kind == TransactionKind.ROLLOVER.name }
+        val sweep = dao.getEveryTransactionInCycle(secondCycle).single { it.kind == TransactionKind.ROLLOVER }
         assertThat(sweep.amountPaise).isEqualTo(400_000L)
         assertThat(repo.deleteTransactions(setOf(sweep.id))).isEmpty()
         assertThat(essentialsSub("Groceries").carriedInPaise).isEqualTo(0L)
@@ -371,7 +371,7 @@ class CycleEngineTest : LedgerTestBase() {
 
         val id = addExpense(30_000L, dateMillis = at("2026-12-09"))
 
-        assertThat(dao.getTransactionById(id)!!.status).isEqualTo(TransactionStatus.UNPAID.name)
+        assertThat(dao.getTransactionById(id)!!.status).isEqualTo(TransactionStatus.UNPAID)
         assertThat(essentials().pendingPaise).isEqualTo(30_000L)
         assertThat(essentials().paidPaise).isEqualTo(0L)
     }
@@ -397,7 +397,7 @@ class CycleEngineTest : LedgerTestBase() {
         assertRejected { addExpense(30_000L, dateMillis = at("2026-12-04")) }
 
         val today = addExpense(30_000L)
-        assertThat(dao.getTransactionById(today)!!.status).isEqualTo(TransactionStatus.PAID.name)
+        assertThat(dao.getTransactionById(today)!!.status).isEqualTo(TransactionStatus.PAID)
     }
 
     // endregion

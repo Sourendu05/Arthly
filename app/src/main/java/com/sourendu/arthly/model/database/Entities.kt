@@ -5,12 +5,20 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.sourendu.arthly.model.domain.AccountType
+import com.sourendu.arthly.model.domain.AllocationMode
+import com.sourendu.arthly.model.domain.CategoryBehaviour
+import com.sourendu.arthly.model.domain.CategoryKey
+import com.sourendu.arthly.model.domain.RolloverPolicy
+import com.sourendu.arthly.model.domain.TransactionKind
+import com.sourendu.arthly.model.domain.TransactionStatus
+import com.sourendu.arthly.model.domain.TransactionType
 
 @Entity(tableName = "categories")
 data class CategoryEntity(
-    @PrimaryKey val key: String,
+    @PrimaryKey val key: CategoryKey,
     val name: String,
-    val behaviour: String,
+    val behaviour: CategoryBehaviour,
     val sortOrder: Int
 )
 
@@ -20,7 +28,7 @@ data class CategoryEntity(
 )
 data class SubcategoryEntity(
     @PrimaryKey val id: String,
-    val categoryKey: String,
+    val categoryKey: CategoryKey,
     val name: String,
     val isGeneral: Boolean,
     val isArchived: Boolean = false,
@@ -41,8 +49,8 @@ data class PlanSettingsEntity(
 
 @Entity(tableName = "plan_category_allocations")
 data class PlanCategoryAllocationEntity(
-    @PrimaryKey val categoryKey: String,
-    val mode: String, // PERCENT, FIXED
+    @PrimaryKey val categoryKey: CategoryKey,
+    val mode: AllocationMode,
     val value: Long   // basis points (0-10000) or paise
 )
 
@@ -54,10 +62,10 @@ data class PlanCategoryAllocationEntity(
 )
 data class PlanSubAllocationEntity(
     @PrimaryKey val subcategoryId: String,
-    val categoryKey: String,
-    val mode: String, // PERCENT, FIXED
+    val categoryKey: CategoryKey,
+    val mode: AllocationMode,
     val value: Long,
-    val rolloverPolicy: String,
+    val rolloverPolicy: RolloverPolicy,
     val linkedFundId: String? = null
 )
 
@@ -85,7 +93,7 @@ data class BudgetCycleEntity(
 data class CycleCategoryBudgetEntity(
     @PrimaryKey val id: String,
     val cycleId: String,
-    val categoryKey: String,
+    val categoryKey: CategoryKey,
     val allocatedPaise: Long
 )
 
@@ -108,7 +116,7 @@ data class CycleSubBudgetEntity(
     val carriedInPaise: Long = 0L,
     val movedInPaise: Long = 0L,
     val movedOutPaise: Long = 0L,
-    val rolloverPolicy: String
+    val rolloverPolicy: RolloverPolicy
 )
 
 @Entity(
@@ -134,13 +142,13 @@ data class CycleSubBudgetEntity(
 data class TransactionEntity(
     @PrimaryKey val id: String,
     val cycleId: String,
-    val type: String, // EXPENSE, REFUND, CONTRIBUTION, WITHDRAWAL, INCOME, TRANSFER
-    val status: String, // PAID, UNPAID, SKIPPED
+    val type: TransactionType,
+    val status: TransactionStatus,
     val amountPaise: Long,
     val dateMillis: Long,
     /** Null only for salary income. */
     val subcategoryId: String?,
-    val categoryKeySnapshot: String?,
+    val categoryKeySnapshot: CategoryKey?,
     val accountId: String,
     /** Fund that pays for this expense (or receives its refund), instead of the monthly budget. */
     val fundingSourceId: String? = null,
@@ -152,7 +160,7 @@ data class TransactionEntity(
     /** Fund moved by a CONTRIBUTION or WITHDRAWAL. */
     val fundId: String? = null,
     @ColumnInfo(defaultValue = "USER")
-    val kind: String = "USER",
+    val kind: TransactionKind = TransactionKind.USER,
     /** The cycle this row was in before a later salary credit moved it into its current one. */
     val movedFromCycleId: String? = null,
     /** The cycle whose salary credit created this row (salary, bill instances, checklist, sweeps). */
@@ -188,7 +196,7 @@ data class FundProfileEntity(
     @PrimaryKey val id: String,
     val subcategoryId: String,
     val name: String,
-    val categoryKey: String,
+    val categoryKey: CategoryKey,
     val monthlyContributionPaise: Long = 0L,
     /** Balance before the first ledger row. The current balance is always derived. */
     val openingBalancePaise: Long = 0L,
@@ -202,7 +210,7 @@ data class FundProfileEntity(
 data class AccountEntity(
     @PrimaryKey val id: String,
     val name: String,
-    val type: String, // CASH, UPI, BANK_ACCOUNT
+    val type: AccountType,
     /** Balance before the first ledger row. The current balance is always derived. */
     val openingBalancePaise: Long = 0L
 )

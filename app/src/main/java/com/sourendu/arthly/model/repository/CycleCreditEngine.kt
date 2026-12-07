@@ -5,7 +5,6 @@ import com.sourendu.arthly.model.database.BudgetCycleEntity
 import com.sourendu.arthly.model.database.CycleCategoryBudgetEntity
 import com.sourendu.arthly.model.database.CycleSubBudgetEntity
 import com.sourendu.arthly.model.database.PlannedItemEntity
-import com.sourendu.arthly.model.database.SubcategoryEntity
 import com.sourendu.arthly.model.database.TransactionEntity
 import com.sourendu.arthly.model.domain.AllocationMode
 import com.sourendu.arthly.model.domain.AllocationValidator
@@ -20,6 +19,7 @@ import com.sourendu.arthly.model.domain.PlanAllocator
 import com.sourendu.arthly.model.domain.PlanInput
 import com.sourendu.arthly.model.domain.RolloverPolicy
 import com.sourendu.arthly.model.domain.SalaryPreview
+import com.sourendu.arthly.model.domain.SalaryUndoRule
 import com.sourendu.arthly.model.domain.TimeProvider
 import com.sourendu.arthly.model.domain.TransactionKind
 import com.sourendu.arthly.model.domain.TransactionStatus
@@ -78,7 +78,7 @@ internal class CycleCreditEngine(
 
         val planRows = dao.getPlanCategoryAllocationsDirect().associateBy { it.categoryKey }
         val inputs = CategoryKey.entries.map { cat ->
-            planRows[cat.name]?.let { PlanInput(AllocationMode.valueOf(it.mode), it.value) }
+            planRows[cat]?.let { PlanInput(it.mode, it.value) }
                 ?: PlanInput(AllocationMode.PERCENT, cat.defaultSplitBps.toLong())
         }
         val allocation = PlanAllocator.resolve(amountPaise.coerceAtLeast(0L), inputs)
@@ -91,7 +91,7 @@ internal class CycleCreditEngine(
             val planSubs = dao.getPlanSubAllocationsDirect().associateBy { it.subcategoryId }
             CategoryKey.entries.forEachIndexed { index, cat ->
                 val claimed = subs
-                    .filter { it.categoryKey == cat.name && !it.isArchived && !it.isGeneral && survivesCredit(it.isRecurring, it.id) }
+                    .filter { it.categoryKey == cat && !it.isArchived && !it.isGeneral && survivesCredit(it.isRecurring, it.id) }
                     .sumOf { planSubs[it.id]?.value ?: 0L }
                 val remainder = allocation.allocatedPaise[index] - claimed
                 if (remainder < 0) {
@@ -132,11 +132,9 @@ internal class CycleCreditEngine(
     private suspend fun survivesCredit(isRecurring: Boolean, subcategoryId: String): Boolean =
         isRecurring || isUsedByBillOrFund(subcategoryId)
 
-    suspend fun isUsedByBillOrFund(subcategoryId: String): Boolean =
+    private suspend fun isUsedByBillOrFund(subcategoryId: String): Boolean =
         dao.getAllPlannedItemsDirect().any { it.subcategoryId == subcategoryId } ||
             dao.getFundBySubcategory(subcategoryId) != null
-
-    suspend fun defaultAccountId(): String = dao.getAllAccountsDirect().firstOrNull()?.id ?: BANK_ACCOUNT_ID
 
     suspend fun credit(amountPaise: Long, dateMillis: Long?, contributionFundIds: Set<String>): String {
         val plan = plan(amountPaise, dateMillis)
@@ -180,14 +178,14 @@ internal class CycleCreditEngine(
         // 4. Budgets: the user's plan, General takes the remainder, carry-forward adds on top.
         dao.insertCategoryBudgets(
             CategoryKey.entries.mapIndexed { i, cat ->
-                CycleCategoryBudgetEntity(UUID.randomUUID().toString(), newId, cat.name, plan.categoryPaise[i])
+                CycleCategoryBudgetEntity(UUID.randomUUID().toString(), newId, cat, plan.categoryPaise[i])
             }
         )
         val subs = dao.getAllSubcategoriesDirect()
         val planSubs = dao.getPlanSubAllocationsDirect().associateBy { it.subcategoryId }
         val subBudgets = mutableListOf<CycleSubBudgetEntity>()
         CategoryKey.entries.forEachIndexed { index, cat ->
-            val catSubs = subs.filter { it.categoryKey == cat.name && !it.isArchived }
+            val catSubs = subs.filter { it.categoryKey == cat && !it.isArchived }
             var claimed = 0L
             catSubs.filter { !it.isGeneral }.forEach { sub ->
                 val planSub = planSubs[sub.id]
@@ -199,8 +197,8 @@ internal class CycleCreditEngine(
                     subcategoryId = sub.id,
                     allocatedPaise = allocated,
                     carriedInPaise = rollover.carriedBySubcategory[sub.id] ?: 0L,
-                    rolloverPolicy = if (isSharedBucket(sub)) RolloverPolicy.RESET.name
-                    else planSub?.rolloverPolicy ?: RolloverPolicy.RESET.name
+                    rolloverPolicy = if (sub.isSharedBucket) RolloverPolicy.RESET
+                    else planSub?.rolloverPolicy ?: RolloverPolicy.RESET
                 )
             }
             catSubs.firstOrNull { it.isGeneral }?.let { general ->
@@ -209,7 +207,7 @@ internal class CycleCreditEngine(
                     cycleId = newId,
                     subcategoryId = general.id,
                     allocatedPaise = AllocationValidator.generalRemainder(cat, plan.categoryPaise[index], claimed),
-                    rolloverPolicy = RolloverPolicy.RESET.name
+                    rolloverPolicy = RolloverPolicy.RESET
                 )
             }
         }
@@ -217,7 +215,7 @@ internal class CycleCreditEngine(
 
         // 5. A bill instance for every active item, due inside the cycle. One that already exists
         // for that due date (an unpaid one just moved over) is not duplicated.
-        val account = defaultAccountId()
+        val account = dao.defaultAccountId()
         val subsById = subs.associateBy { it.id }
         dao.getAllPlannedItemsDirect().forEach { item ->
             val sub = subsById[item.subcategoryId] ?: return@forEach
@@ -227,8 +225,8 @@ internal class CycleCreditEngine(
                     TransactionEntity(
                         id = UUID.randomUUID().toString(),
                         cycleId = newId,
-                        type = TransactionType.EXPENSE.name,
-                        status = TransactionStatus.UNPAID.name,
+                        type = TransactionType.EXPENSE,
+                        status = TransactionStatus.UNPAID,
                         amountPaise = item.amountPaise,
                         dateMillis = dueMillis,
                         subcategoryId = item.subcategoryId,
@@ -238,7 +236,7 @@ internal class CycleCreditEngine(
                         dueDateMillis = dueMillis,
                         note = item.name,
                         createdAtMillis = now,
-                        kind = TransactionKind.PLANNED.name,
+                        kind = TransactionKind.PLANNED,
                         createdByCreditOf = newId
                     )
                 )
@@ -251,8 +249,8 @@ internal class CycleCreditEngine(
             TransactionEntity(
                 id = UUID.randomUUID().toString(),
                 cycleId = newId,
-                type = TransactionType.INCOME.name,
-                status = TransactionStatus.PAID.name,
+                type = TransactionType.INCOME,
+                status = TransactionStatus.PAID,
                 amountPaise = amountPaise,
                 dateMillis = plan.creditMillis,
                 subcategoryId = null,
@@ -260,7 +258,7 @@ internal class CycleCreditEngine(
                 accountId = bank,
                 note = "Monthly Salary Credit",
                 createdAtMillis = now,
-                kind = TransactionKind.SALARY.name,
+                kind = TransactionKind.SALARY,
                 createdByCreditOf = newId
             )
         )
@@ -294,7 +292,8 @@ internal class CycleCreditEngine(
      */
     suspend fun undo() {
         val cycle = dao.getActiveCycleDirect() ?: throw BudgetRuleException("There is no open cycle to undo.")
-        undoBlockReason(cycle, dao.getTransactionsForCycleDirect(cycle.id), time.nowMillis())
+        val rows = dao.getTransactionsForCycleDirect(cycle.id).map { it.toEntry() }
+        SalaryUndoRule.blockReason(cycle.toInfo(), rows, time.nowMillis())
             ?.let { throw BudgetRuleException(it) }
 
         val previous = cycle.previousCycleId?.let { dao.getCycleById(it) }
@@ -311,14 +310,11 @@ internal class CycleCreditEngine(
         dao.deleteCycle(cycle.id)
     }
 
-    private fun isSharedBucket(sub: SubcategoryEntity?): Boolean =
-        sub != null && (sub.isGeneral || sub.name.equals(SHARED_OTHER_NAME, ignoreCase = true))
-
     private fun contribution(
         cycleId: String,
         fundId: String,
         subcategoryId: String,
-        categoryKey: String,
+        categoryKey: CategoryKey,
         amountPaise: Long,
         accountId: String,
         dateMillis: Long,
@@ -329,8 +325,8 @@ internal class CycleCreditEngine(
     ) = TransactionEntity(
         id = UUID.randomUUID().toString(),
         cycleId = cycleId,
-        type = TransactionType.CONTRIBUTION.name,
-        status = TransactionStatus.PAID.name,
+        type = TransactionType.CONTRIBUTION,
+        status = TransactionStatus.PAID,
         amountPaise = amountPaise,
         dateMillis = dateMillis,
         subcategoryId = subcategoryId,
@@ -339,7 +335,7 @@ internal class CycleCreditEngine(
         note = note,
         createdAtMillis = createdAtMillis,
         fundId = fundId,
-        kind = kind.name,
+        kind = kind,
         createdByCreditOf = creditOf
     )
 
@@ -364,10 +360,10 @@ internal class CycleCreditEngine(
                 budget.movedOutPaise - (paidBySub[budget.subcategoryId] ?: 0L)
             // General and "Other" have no budget of their own: whatever is spent there is absorbed by
             // the category. Carrying their "leftover" would build a deficit that compounds each cycle.
-            val policy = if (isSharedBucket(subsById[budget.subcategoryId])) {
+            val policy = if (subsById[budget.subcategoryId]?.isSharedBucket == true) {
                 RolloverPolicy.RESET
             } else {
-                RolloverPolicy.valueOf(budget.rolloverPolicy)
+                budget.rolloverPolicy
             }
             when (policy) {
                 RolloverPolicy.RESET -> Unit
@@ -380,32 +376,5 @@ internal class CycleCreditEngine(
             }
         }
         return Rollover(carried, sweeps)
-    }
-
-    internal companion object {
-        private const val BANK_ACCOUNT_ID = "acc_bank"
-        private const val SHARED_OTHER_NAME = "Other"
-        private const val UNDO_WINDOW_MILLIS = 24L * 60 * 60 * 1000
-
-        /**
-         * Why a credit can't be undone, or null if it can: only for 24 hours, and only while the
-         * cycle holds nothing the user did. Rows the credit itself made or moved don't count; paying
-         * a bill does. [rows] are the cycle's live (not deleted) transactions.
-         */
-        fun undoBlockReason(cycle: BudgetCycleEntity, rows: List<TransactionEntity>, nowMillis: Long): String? {
-            if (cycle.isClosed) return "Only the current cycle's salary credit can be undone."
-            val salary = rows.firstOrNull { it.kind == TransactionKind.SALARY.name && it.createdByCreditOf == cycle.id }
-                ?: return "This cycle wasn't started by a salary credit."
-            if (nowMillis - salary.createdAtMillis > UNDO_WINDOW_MILLIS) {
-                return "A salary credit can only be undone within 24 hours."
-            }
-            val userActivity = rows.any { row ->
-                val madeByCredit = row.createdByCreditOf == cycle.id
-                val carriedOver = row.movedFromCycleId != null
-                (!madeByCredit && !carriedOver) ||
-                    (row.kind == TransactionKind.PLANNED.name && row.status != TransactionStatus.UNPAID.name)
-            }
-            return if (userActivity) "This cycle already has transactions, so the credit can't be undone." else null
-        }
     }
 }
