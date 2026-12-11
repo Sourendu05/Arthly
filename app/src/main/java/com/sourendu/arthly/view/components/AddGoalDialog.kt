@@ -35,14 +35,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.sourendu.arthly.model.domain.AmountInput
+import com.sourendu.arthly.model.domain.CategoryBehaviour
 import com.sourendu.arthly.model.domain.CategoryKey
 import com.sourendu.arthly.model.domain.CategorySummary
 import com.sourendu.arthly.model.domain.FundSummary
 import com.sourendu.arthly.model.domain.toFormattedRupees
 import com.sourendu.arthly.ui.theme.getCategoryColor
-import java.text.SimpleDateFormat
-import java.util.Calendar
-import java.util.Locale
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -57,31 +58,29 @@ fun AddGoalDialog(
     }
     var name by remember { mutableStateOf(initialGoal?.name ?: "") }
     var monthlyText by remember {
-        mutableStateOf(if (initialGoal != null) (initialGoal.monthlyContributionPaise / 100L).toString() else "")
+        mutableStateOf(AmountInput.fromPaise(initialGoal?.monthlyContributionPaise ?: 0L))
     }
 
-    val initialTargetRupees = initialGoal?.targetAmountPaise?.let { it / 100L }
-    var targetAmountText by remember { mutableStateOf(initialTargetRupees?.toString() ?: "") }
+    var targetAmountText by remember {
+        mutableStateOf(AmountInput.fromPaise(initialGoal?.targetAmountPaise ?: 0L))
+    }
     var targetMonthsText by remember {
-        val monthly = initialGoal?.monthlyContributionPaise?.let { it / 100L } ?: 0L
-        val months = if (monthly > 0 && initialTargetRupees != null) (initialTargetRupees / monthly) else 0L
+        val monthly = initialGoal?.monthlyContributionPaise ?: 0L
+        val target = initialGoal?.targetAmountPaise ?: 0L
+        val months = if (monthly > 0) (target + monthly - 1) / monthly else 0L
         mutableStateOf(if (months > 0) months.toString() else "")
     }
 
     // Active edit focus: true = user is typing amount, false = user is typing months
     var isEditingAmount by remember { mutableStateOf(true) }
 
-    val monthlyRupees = monthlyText.toLongOrNull() ?: 0L
+    val monthlyPaise = AmountInput.toPaise(monthlyText)
 
     // Date computation
     val completionDateStr = remember(targetMonthsText) {
         val months = targetMonthsText.toIntOrNull() ?: 0
-        if (months > 0) {
-            val cal = Calendar.getInstance().apply {
-                add(Calendar.MONTH, months)
-            }
-            val sdf = SimpleDateFormat("MMM yyyy", Locale.getDefault())
-            sdf.format(cal.time)
+        if (months in 1..1200) {
+            LocalDate.now().plusMonths(months.toLong()).format(DateTimeFormatter.ofPattern("MMM yyyy"))
         } else null
     }
 
@@ -112,7 +111,10 @@ fun AddGoalDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        CategoryKey.entries.forEach { catKey ->
+                        // Goals save money up; an older goal elsewhere keeps its category.
+                        CategoryKey.entries.filter {
+                            it.behaviour != CategoryBehaviour.SPEND || it == initialGoal?.categoryKey
+                        }.forEach { catKey ->
                             val isSelected = selectedCategoryKey == catKey
                             val catColor = getCategoryColor(catKey)
                             val catSummary = categories.firstOrNull { it.key == catKey }
@@ -174,22 +176,22 @@ fun AddGoalDialog(
                 OutlinedTextField(
                     value = monthlyText,
                     onValueChange = { input ->
-                        monthlyText = input.filter { it.isDigit() }
-                        val m = monthlyText.toLongOrNull() ?: 0L
+                        monthlyText = AmountInput.accept(monthlyText, input)
+                        val m = AmountInput.toPaise(monthlyText)
                         if (m > 0) {
                             if (isEditingAmount) {
-                                val target = targetAmountText.toLongOrNull() ?: 0L
-                                if (target > 0) targetMonthsText = (target / m).toString()
+                                val target = AmountInput.toPaise(targetAmountText)
+                                if (target > 0) targetMonthsText = ((target + m - 1) / m).toString()
                             } else {
                                 val months = targetMonthsText.toLongOrNull() ?: 0L
-                                if (months > 0) targetAmountText = (months * m).toString()
+                                if (months > 0) targetAmountText = AmountInput.fromPaise(months * m)
                             }
                         }
                     },
                     label = { Text("Monthly Contribution (₹)") },
                     placeholder = { Text("e.g. 5000") },
                     singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 )
@@ -209,10 +211,10 @@ fun AddGoalDialog(
                             value = targetAmountText,
                             onValueChange = { input ->
                                 isEditingAmount = true
-                                targetAmountText = input.filter { it.isDigit() }
-                                val target = targetAmountText.toLongOrNull() ?: 0L
-                                if (monthlyRupees > 0 && target > 0) {
-                                    targetMonthsText = ((target + monthlyRupees - 1) / monthlyRupees).toString()
+                                targetAmountText = AmountInput.accept(targetAmountText, input)
+                                val target = AmountInput.toPaise(targetAmountText)
+                                if (monthlyPaise > 0 && target > 0) {
+                                    targetMonthsText = ((target + monthlyPaise - 1) / monthlyPaise).toString()
                                 } else if (target == 0L) {
                                     targetMonthsText = ""
                                 }
@@ -229,10 +231,10 @@ fun AddGoalDialog(
                             value = targetMonthsText,
                             onValueChange = { input ->
                                 isEditingAmount = false
-                                targetMonthsText = input.filter { it.isDigit() }
+                                targetMonthsText = input.filter { it.isDigit() }.take(3)
                                 val months = targetMonthsText.toLongOrNull() ?: 0L
-                                if (monthlyRupees > 0 && months > 0) {
-                                    targetAmountText = (months * monthlyRupees).toString()
+                                if (monthlyPaise > 0 && months > 0) {
+                                    targetAmountText = AmountInput.fromPaise(months * monthlyPaise)
                                 } else if (months == 0L) {
                                     targetAmountText = ""
                                 }
@@ -258,8 +260,7 @@ fun AddGoalDialog(
             }
         },
         confirmButton = {
-            val monthlyPaise = monthlyRupees * 100L
-            val targetPaise = targetAmountText.toLongOrNull()?.let { it * 100L }
+            val targetPaise = AmountInput.toPaise(targetAmountText).takeIf { it > 0 }
             val isValid = name.isNotBlank() && monthlyPaise > 0
 
             Button(

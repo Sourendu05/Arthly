@@ -8,6 +8,7 @@ import com.sourendu.arthly.model.domain.PlanSummary
 import com.sourendu.arthly.model.domain.repository.CycleRepository
 import com.sourendu.arthly.model.domain.repository.PlanRepository
 import com.sourendu.arthly.model.domain.usecase.ArchiveSubcategory
+import com.sourendu.arthly.model.domain.usecase.SetSubcategoryBudget
 import com.sourendu.arthly.model.domain.usecase.UpdatePlan
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.flow.SharingStarted
@@ -29,6 +30,7 @@ class BudgetViewModel @Inject constructor(
     plan: PlanRepository,
     private val archiveSubcategory: ArchiveSubcategory,
     private val updatePlan: UpdatePlan,
+    private val setSubcategoryBudget: SetSubcategoryBudget,
     private val eventBus: UiEventBus
 ) : ViewModel() {
 
@@ -38,6 +40,12 @@ class BudgetViewModel @Inject constructor(
 
     fun removeSubcategory(subcategoryId: String) {
         viewModelScope.launch { eventBus.report(archiveSubcategory(subcategoryId), "Subcategory removed.") }
+    }
+
+    fun setBudget(subcategoryId: String, paise: Long) {
+        viewModelScope.launch {
+            eventBus.report(setSubcategoryBudget(subcategoryId, paise), "Budget updated.")
+        }
     }
 
     fun updatePlan(splitsBps: Map<CategoryKey, Int>, applyNow: Boolean) {

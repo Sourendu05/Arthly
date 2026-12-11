@@ -18,9 +18,10 @@ import androidx.room.TypeConverters
         PlannedItemEntity::class,
         FundProfileEntity::class,
         AccountEntity::class,
-        AdjustmentEntity::class
+        AdjustmentEntity::class,
+        TransactionEditEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 @TypeConverters(LenientEnumConverters::class)

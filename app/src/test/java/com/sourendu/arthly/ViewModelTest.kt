@@ -9,6 +9,8 @@ import com.sourendu.arthly.model.domain.usecase.DeleteTransactions
 import com.sourendu.arthly.model.domain.usecase.RestoreTransactions
 import com.sourendu.arthly.model.domain.usecase.SeedDefaults
 import com.sourendu.arthly.model.domain.usecase.SetBillPaid
+import com.sourendu.arthly.model.domain.usecase.SkipBill
+import com.sourendu.arthly.model.repository.AccountRepositoryImpl
 import com.sourendu.arthly.model.domain.usecase.UndoSalaryCredit
 import com.sourendu.arthly.viewmodel.AppViewModel
 import com.sourendu.arthly.viewmodel.HomeUiState
@@ -40,8 +42,8 @@ class ViewModelTest : LedgerTestBase() {
     fun restoreMainDispatcher() = Dispatchers.resetMain()
 
     private fun homeViewModel() = HomeViewModel(
-        repo.cycles, repo.plan, repo.funds,
-        CreditSalary(repo.cycles), UndoSalaryCredit(repo.cycles), SetBillPaid(repo.bills), bus
+        repo.cycles, repo.plan, repo.funds, AccountRepositoryImpl(db),
+        CreditSalary(repo.cycles), UndoSalaryCredit(repo.cycles), SetBillPaid(repo.bills), SkipBill(repo.bills), bus
     )
 
     private fun transactionsViewModel() = TransactionsViewModel(repo.ledger, DeleteTransactions(repo.ledger), bus)
@@ -140,7 +142,7 @@ class ViewModelTest : LedgerTestBase() {
             while (state.transactions.size != 2) state = awaitItem()
 
             viewModel.setSearchQuery("chai")
-            while (state.searchQuery != "chai") state = awaitItem()
+            while (state.filter.query != "chai") state = awaitItem()
 
             assertThat(state.transactions.map { it.note }).containsExactly("Chai with Asha")
             cancelAndIgnoreRemainingEvents()

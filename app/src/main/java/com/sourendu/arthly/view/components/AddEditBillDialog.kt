@@ -34,10 +34,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.sourendu.arthly.model.domain.AmountInput
 import com.sourendu.arthly.model.domain.BillItem
+import com.sourendu.arthly.model.domain.CategoryBehaviour
 import com.sourendu.arthly.model.domain.CategoryKey
 import com.sourendu.arthly.model.domain.CategorySummary
 import com.sourendu.arthly.model.domain.toFormattedRupees
+import com.sourendu.arthly.ui.theme.SoftWarning
 import com.sourendu.arthly.ui.theme.getCategoryColor
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -53,22 +56,25 @@ fun AddEditBillDialog(
     }
     var name by remember { mutableStateOf(initialBill?.name ?: "") }
     var amountText by remember {
-        mutableStateOf(if (initialBill != null) (initialBill.amountPaise / 100L).toString() else "")
+        mutableStateOf(AmountInput.fromPaise(initialBill?.amountPaise ?: 0L))
     }
     var dueDayText by remember {
         mutableStateOf(if (initialBill != null) initialBill.dueDayOfMonth.toString() else "1")
     }
 
-    val selectedCategorySummary = categories.firstOrNull { it.key == selectedCategoryKey }
-    val baseAvailable = selectedCategorySummary?.leftPaise ?: 0L
-    val availableBudgetPaise = if (initialBill != null && initialBill.categoryKey == selectedCategoryKey) {
-        baseAvailable + initialBill.amountPaise
-    } else {
-        baseAvailable
-    }
+    val summary = categories.firstOrNull { it.key == selectedCategoryKey }
+    val ownAmount = initialBill?.takeIf { it.categoryKey == selectedCategoryKey }?.amountPaise ?: 0L
+    // A bill's budget comes out of General, so that is the hard limit.
+    val unbudgeted = (summary?.subcategories?.firstOrNull { it.isGeneral }?.allocatedPaise ?: 0L) + ownAmount
+    val left = (summary?.leftPaise ?: 0L) + ownAmount
 
-    val amountPaise = (amountText.toLongOrNull() ?: 0L) * 100L
-    val exceedsBudget = amountPaise > availableBudgetPaise && availableBudgetPaise > 0L
+    val amountPaise = AmountInput.toPaise(amountText)
+    val exceedsBudget = summary != null && amountPaise > unbudgeted && amountPaise > ownAmount
+    val exceedsLeft = !exceedsBudget && amountPaise > left
+    // Bills are for spending; an older bill elsewhere keeps its category.
+    val choices = CategoryKey.entries.filter {
+        it.behaviour == CategoryBehaviour.SPEND || it == initialBill?.categoryKey
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -97,7 +103,7 @@ fun AddEditBillDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        CategoryKey.entries.forEach { catKey ->
+                        choices.forEach { catKey ->
                             val isSelected = selectedCategoryKey == catKey
                             val catColor = getCategoryColor(catKey)
                             val catSummary = categories.firstOrNull { it.key == catKey }
@@ -159,20 +165,28 @@ fun AddEditBillDialog(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     OutlinedTextField(
                         value = amountText,
-                        onValueChange = { input -> amountText = input.filter { it.isDigit() } },
+                        onValueChange = { amountText = AmountInput.accept(amountText, it) },
                         label = { Text("Monthly Amount (₹)") },
                         placeholder = { Text("e.g. 1500") },
                         singleLine = true,
                         isError = exceedsBudget,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Next),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Next),
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp)
                     )
                     if (exceedsBudget) {
                         Text(
-                            text = "Amount exceeds available category budget (${availableBudgetPaise.toFormattedRupees()})",
+                            text = "Only ${unbudgeted.toFormattedRupees()} of this category is unbudgeted. " +
+                                "Lower another subcategory first.",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.error
+                        )
+                    } else if (exceedsLeft) {
+                        Text(
+                            text = "More than the ${left.toFormattedRupees()} left, so " +
+                                "${selectedCategoryKey.displayName} will show as overspent.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = SoftWarning
                         )
                     }
                 }

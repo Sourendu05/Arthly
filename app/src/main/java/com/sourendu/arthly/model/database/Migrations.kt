@@ -44,7 +44,21 @@ object Migrations {
         }
     }
 
-    val ALL: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4)
+    /** The log of changes made to entries of closed cycles. */
+    val MIGRATION_4_5 = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS `transaction_edits` (`id` TEXT NOT NULL, `transactionId` TEXT NOT NULL, " +
+                    "`editedAtMillis` INTEGER NOT NULL, `summary` TEXT NOT NULL, PRIMARY KEY(`id`))"
+            )
+            db.execSQL(
+                "CREATE INDEX IF NOT EXISTS `index_transaction_edits_transactionId` " +
+                    "ON `transaction_edits` (`transactionId`)"
+            )
+        }
+    }
+
+    val ALL: Array<Migration> = arrayOf(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
 
     private fun repairDanglingReferences(db: SupportSQLiteDatabase) {
         db.execSQL(

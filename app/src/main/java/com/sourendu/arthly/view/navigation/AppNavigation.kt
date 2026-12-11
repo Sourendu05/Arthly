@@ -51,7 +51,11 @@ import com.sourendu.arthly.view.components.AddEditBillDialog
 import com.sourendu.arthly.view.components.AddGoalDialog
 import com.sourendu.arthly.view.components.AddTransactionSheet
 import com.sourendu.arthly.view.screens.ActivityScreen
+import com.sourendu.arthly.view.screens.BillActions
 import com.sourendu.arthly.view.screens.BudgetScreen
+import com.sourendu.arthly.view.screens.SettingsActions
+import com.sourendu.arthly.view.screens.SettingsScreen
+import com.sourendu.arthly.view.screens.TransactionDetailScreen
 import com.sourendu.arthly.view.screens.HomeScreen
 import com.sourendu.arthly.view.screens.OnboardingScreen
 import com.sourendu.arthly.view.screens.SalaryCreditActions
@@ -62,6 +66,8 @@ import com.sourendu.arthly.viewmodel.AppViewModel
 import com.sourendu.arthly.viewmodel.BudgetViewModel
 import com.sourendu.arthly.viewmodel.HomeViewModel
 import com.sourendu.arthly.viewmodel.OnboardingViewModel
+import com.sourendu.arthly.viewmodel.SettingsViewModel
+import com.sourendu.arthly.viewmodel.TransactionDetailViewModel
 import com.sourendu.arthly.viewmodel.TransactionsViewModel
 import com.sourendu.arthly.viewmodel.UiEvent
 
@@ -85,6 +91,8 @@ private fun NavHostController.navigateToTab(route: Screen) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AppNavigation(
+    /** Lets the lock know that leaving for a system screen isn't leaving the app. */
+    onBeforeExternalScreen: () -> Unit = {},
     appViewModel: AppViewModel = hiltViewModel(),
     // The sheet and the add dialogs open over the tabs, so their state lives with the host.
     addTransactionViewModel: AddTransactionViewModel = hiltViewModel(),
@@ -137,8 +145,9 @@ fun AppNavigation(
     val navBackStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = navBackStackEntry?.destination
 
-    val isOnboarding = currentDestination?.hasRoute(Screen.Onboarding::class) == true
-    val showBottomBarAndFab = isSetupCompleted == true && !isOnboarding
+    // Only the four tabs have the bar and the add button.
+    val showBottomBarAndFab = isSetupCompleted == true &&
+        navItems.any { currentDestination?.hasRoute(it.route::class) == true }
     val isActivityScreen = currentDestination?.hasRoute(Screen.Activity::class) == true
 
     Scaffold(
@@ -229,10 +238,17 @@ fun AppNavigation(
                         onCredit = viewModel::creditSalary,
                         onUndo = viewModel::undoSalaryCredit
                     ),
-                    onMarkBillPaid = { viewModel.setBillPaid(it, true) },
-                    onMarkBillUnpaid = { viewModel.setBillPaid(it, false) },
+                    bills = BillActions(
+                        accounts = state.accounts,
+                        onPay = viewModel::payBill,
+                        onSkip = viewModel::skipBill,
+                        onUnpay = viewModel::unpayBill
+                    ),
                     onNavigateToBudget = { navController.navigateToTab(Screen.Budget) },
-                    onNavigateToActivity = { navController.navigateToTab(Screen.Activity) }
+                    onNavigateToActivity = { navController.navigateToTab(Screen.Activity) },
+                    onNavigateToHistory = { navController.navigateToTab(Screen.Transactions) },
+                    onOpenTransaction = { navController.navigate(Screen.TransactionDetail(it)) },
+                    onOpenSettings = { navController.navigate(Screen.Settings) }
                 )
             }
 
@@ -243,6 +259,7 @@ fun AppNavigation(
                     dashboardState = state.dashboard,
                     plan = state.plan,
                     onRemoveSubcategory = viewModel::removeSubcategory,
+                    onSetBudget = viewModel::setBudget,
                     onUpdatePlanSplits = viewModel::updatePlan
                 )
             }
@@ -254,9 +271,12 @@ fun AppNavigation(
                     plannedBills = state.bills,
                     funds = state.funds,
                     categories = state.categories,
+                    accounts = state.accounts,
                     activeTab = activityTab,
                     onTabChange = { activityTab = it },
-                    onToggleBillPaid = viewModel::setBillPaid,
+                    onPayBill = viewModel::payBill,
+                    onSkipBill = viewModel::skipBill,
+                    onUnpayBill = viewModel::unpayBill,
                     onEditPlannedBill = viewModel::saveBill,
                     onDeletePlannedBill = viewModel::deleteBill,
                     onDeleteGoal = viewModel::deleteGoal,
@@ -269,12 +289,42 @@ fun AppNavigation(
                 val viewModel: TransactionsViewModel = hiltViewModel()
                 val state by viewModel.uiState.collectAsStateWithLifecycle()
                 TransactionsScreen(
-                    transactions = state.transactions,
-                    searchQuery = state.searchQuery,
-                    onSearchQueryChange = viewModel::setSearchQuery,
-                    selectedCategory = state.selectedCategory,
-                    onCategoryFilterChange = viewModel::setCategory,
+                    state = state,
+                    onFilterChange = viewModel::setFilter,
+                    onSelectCycle = viewModel::selectCycle,
+                    onOpen = { navController.navigate(Screen.TransactionDetail(it)) },
                     onDeleteTransactions = viewModel::delete
+                )
+            }
+
+            composable<Screen.TransactionDetail> {
+                val viewModel: TransactionDetailViewModel = hiltViewModel()
+                val state by viewModel.uiState.collectAsStateWithLifecycle()
+                val back: () -> Unit = { navController.popBackStack() }
+                TransactionDetailScreen(
+                    state = state,
+                    onSave = { viewModel.save(it, onSaved = back) },
+                    onDelete = { viewModel.delete(onDeleted = back) },
+                    onBack = back
+                )
+            }
+
+            composable<Screen.Settings> {
+                val viewModel: SettingsViewModel = hiltViewModel()
+                val state by viewModel.uiState.collectAsStateWithLifecycle()
+                SettingsScreen(
+                    state = state,
+                    actions = SettingsActions(
+                        onSaveSalary = viewModel::saveSalary,
+                        onSavePlan = viewModel::savePlan,
+                        onAppLock = viewModel::setAppLock,
+                        onHideInRecents = viewModel::setHideInRecents,
+                        onTheme = viewModel::setThemeMode,
+                        onExport = viewModel::export,
+                        onBeforeExternalScreen = onBeforeExternalScreen,
+                        onMessage = viewModel::message
+                    ),
+                    onBack = { navController.popBackStack() }
                 )
             }
         }
@@ -283,13 +333,10 @@ fun AppNavigation(
     // Add Transaction Sheet (Home, Budget, Transactions tabs)
     if (showAddTransactionSheet) {
         AddTransactionSheet(
-            categories = addState.categories,
-            accounts = addState.accounts,
-            funds = addState.funds,
-            earliestDateMillis = addState.earliestDateMillis,
+            data = addState,
             onDismiss = { showAddTransactionSheet = false },
             onAddNewSubcategory = addTransactionViewModel::createSubcategory,
-            onSaveTransaction = addTransactionViewModel::save
+            onSave = addTransactionViewModel::save
         )
     }
 

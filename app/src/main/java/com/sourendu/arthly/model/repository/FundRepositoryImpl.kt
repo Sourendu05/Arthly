@@ -4,6 +4,7 @@ import com.sourendu.arthly.model.database.ArthlyDatabase
 import com.sourendu.arthly.model.database.FundProfileEntity
 import com.sourendu.arthly.model.database.TransactionEntity
 import com.sourendu.arthly.model.domain.BudgetRuleException
+import com.sourendu.arthly.model.domain.CategoryBehaviour
 import com.sourendu.arthly.model.domain.CategoryKey
 import com.sourendu.arthly.model.domain.DashboardCalculator
 import com.sourendu.arthly.model.domain.FundSummary
@@ -45,23 +46,16 @@ class FundRepositoryImpl @Inject constructor(
         targetAmountPaise: Long?
     ): String = db.write {
         requireNameAndAmount(name, monthlyAmountPaise)
+        requireSavingCategory(categoryKey)
 
-        val existing = plan.findActiveSubcategory(categoryKey, name)
-        // One active fund per subcategory, so each contribution belongs to exactly one balance.
-        if (existing != null && dao.getFundBySubcategory(existing.id) != null) {
-            throw BudgetRuleException("A goal named \"${name.trim()}\" already exists.")
-        }
-        val subId = if (existing != null) {
-            plan.adoptSubcategory(existing, monthlyAmountPaise, RolloverPolicy.SWEEP_TO_FUND)
-        } else {
-            plan.addSubcategory(
-                categoryKey = categoryKey,
-                name = name,
-                allocatedPaise = monthlyAmountPaise,
-                rolloverPolicy = RolloverPolicy.SWEEP_TO_FUND,
-                isRecurring = true
-            )
-        }
+        // Always a new subcategory, so each contribution belongs to exactly one balance.
+        val subId = plan.addSubcategory(
+            categoryKey = categoryKey,
+            name = name,
+            allocatedPaise = monthlyAmountPaise,
+            rolloverPolicy = RolloverPolicy.SWEEP_TO_FUND,
+            isRecurring = true
+        )
 
         val id = UUID.randomUUID().toString()
         dao.insertFund(
@@ -88,6 +82,7 @@ class FundRepositoryImpl @Inject constructor(
 
         val fund = dao.getFundById(id)
         if (fund != null) {
+            if (fund.categoryKey != categoryKey) requireSavingCategory(categoryKey)
             plan.reshapeSubcategory(
                 fund.subcategoryId, categoryKey, name, fund.monthlyContributionPaise, monthlyAmountPaise
             )
@@ -155,6 +150,12 @@ class FundRepositoryImpl @Inject constructor(
         val cycle = dao.getActiveCycleDirect() ?: return null
         return dao.getTransactionsForCycleDirect(cycle.id)
             .firstOrNull { it.type == TransactionType.CONTRIBUTION && it.fundId == fundId }
+    }
+
+    private fun requireSavingCategory(categoryKey: CategoryKey) {
+        if (categoryKey.behaviour == CategoryBehaviour.SPEND) {
+            throw BudgetRuleException("Goals go in Safety Net or Wealth Building.")
+        }
     }
 
     private fun requireNameAndAmount(name: String, monthlyAmountPaise: Long) {

@@ -215,6 +215,18 @@ data class AccountEntity(
     val openingBalancePaise: Long = 0L
 )
 
+/**
+ * A change made to an entry of a closed cycle. No foreign key: the log outlives whatever happens
+ * to the row it describes.
+ */
+@Entity(tableName = "transaction_edits", indices = [Index(value = ["transactionId"])])
+data class TransactionEditEntity(
+    @PrimaryKey val id: String,
+    val transactionId: String,
+    val editedAtMillis: Long,
+    val summary: String
+)
+
 @Entity(
     tableName = "adjustments",
     indices = [Index(value = ["cycleId"])],

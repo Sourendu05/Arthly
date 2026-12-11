@@ -43,6 +43,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.sourendu.arthly.model.domain.Account
 import com.sourendu.arthly.model.domain.BillItem
 import com.sourendu.arthly.model.domain.CategoryKey
 import com.sourendu.arthly.model.domain.CategorySummary
@@ -54,15 +55,19 @@ import com.sourendu.arthly.ui.theme.getCategoryColor
 import com.sourendu.arthly.view.components.AddEditBillDialog
 import com.sourendu.arthly.view.components.AddGoalDialog
 import com.sourendu.arthly.view.components.BillCard
+import com.sourendu.arthly.view.components.MarkPaidSheet
 
 @Composable
 fun ActivityScreen(
     plannedBills: List<BillItem>,
     funds: List<FundSummary>,
     categories: List<CategorySummary>,
+    accounts: List<Account>,
     activeTab: Int,
     onTabChange: (Int) -> Unit,
-    onToggleBillPaid: (billId: String, isPaid: Boolean) -> Unit,
+    onPayBill: (billId: String, amountPaise: Long, accountId: String) -> Unit,
+    onSkipBill: (billId: String) -> Unit,
+    onUnpayBill: (billId: String) -> Unit,
     onEditPlannedBill: (id: String?, categoryKey: CategoryKey, name: String, amountPaise: Long, dueDayOfMonth: Int) -> Unit,
     onDeletePlannedBill: (String) -> Unit,
     onEditGoal: (id: String?, categoryKey: CategoryKey, name: String, monthlyAmountPaise: Long, targetAmountPaise: Long?) -> Unit,
@@ -72,6 +77,7 @@ fun ActivityScreen(
 ) {
     var editingBill by remember { mutableStateOf<BillItem?>(null) }
     var editingGoal by remember { mutableStateOf<FundSummary?>(null) }
+    var payingBill by remember { mutableStateOf<BillItem?>(null) }
 
     Column(
         modifier = modifier
@@ -165,7 +171,8 @@ fun ActivityScreen(
                         items(plannedBills, key = { it.id }) { bill ->
                             BillCard(
                                 bill = bill,
-                                onTogglePaid = { isPaid -> onToggleBillPaid(bill.id, isPaid) },
+                                onPay = { payingBill = bill },
+                                onUndo = { onUnpayBill(bill.id) },
                                 onEdit = { editingBill = bill },
                                 onDelete = { onDeletePlannedBill(bill.id) }
                             )
@@ -222,6 +229,16 @@ fun ActivityScreen(
                 }
             }
         }
+    }
+
+    payingBill?.let { bill ->
+        MarkPaidSheet(
+            bill = bill,
+            accounts = accounts,
+            onPay = { amount, account -> onPayBill(bill.id, amount, account) },
+            onSkip = { onSkipBill(bill.id) },
+            onDismiss = { payingBill = null }
+        )
     }
 
     editingBill?.let { bill ->

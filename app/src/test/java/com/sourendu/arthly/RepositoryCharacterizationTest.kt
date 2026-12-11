@@ -117,7 +117,7 @@ class RepositoryCharacterizationTest : LedgerTestBase() {
         add(TransactionType.WITHDRAWAL, 2_000L, fundSub); check(2_000L, 8_000L)
         add(TransactionType.EXPENSE, 3_000L, fundingSourceId = fundId); check(0L, 5_000L)
         add(TransactionType.REFUND, 500L, fundingSourceId = fundId); check(0L, 5_500L)
-        add(TransactionType.TRANSFER, 700L); check(0L, 5_500L)
+        assertRejected { add(TransactionType.TRANSFER, 700L) }; check(0L, 5_500L)
         add(TransactionType.EXPENSE, 900L, status = TransactionStatus.UNPAID); check(0L, 5_500L)
     }
 
@@ -226,16 +226,15 @@ class RepositoryCharacterizationTest : LedgerTestBase() {
     }
 
     @Test
-    fun billReusingAnAdHocSubcategory_survivesTheNextSalary() = runTest {
+    fun billsSubcategory_survivesTheNextSalary() = runTest {
         onboard()
-        val subId = repo.addSubcategory(CategoryKey.ESSENTIALS, "Coffee", isRecurring = false)
         addBill(amountPaise = 50_000L, name = "Coffee")
         assertAllocationsAddUp()
 
         now += THIRTY_DAYS
         repo.creditSalary(SALARY)
 
-        val sub = essentials().subcategories.single { it.id == subId }
+        val sub = essentials().subcategories.single { it.name == "Coffee" }
         assertThat(sub.allocatedPaise).isEqualTo(50_000L)
         assertAllocationsAddUp()
     }

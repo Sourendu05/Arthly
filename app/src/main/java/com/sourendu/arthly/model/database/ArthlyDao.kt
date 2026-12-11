@@ -117,6 +117,9 @@ interface ArthlyDao {
     @Query("SELECT * FROM budget_cycles ORDER BY startDateMillis DESC")
     fun getAllCycles(): Flow<List<BudgetCycleEntity>>
 
+    @Query("SELECT * FROM budget_cycles ORDER BY startDateMillis DESC")
+    suspend fun getAllCyclesDirect(): List<BudgetCycleEntity>
+
     @Insert
     suspend fun insertCycle(cycle: BudgetCycleEntity)
 
@@ -170,6 +173,33 @@ interface ArthlyDao {
     @Query("SELECT * FROM transactions WHERE id = :id LIMIT 1")
     suspend fun getTransactionById(id: String): TransactionEntity?
 
+    @Query("SELECT * FROM transactions WHERE id = :id AND isDeleted = 0 LIMIT 1")
+    fun observeTransaction(id: String): Flow<TransactionEntity?>
+
+    /** The user's latest entries, by when they were typed. */
+    @Query("SELECT * FROM transactions WHERE isDeleted = 0 AND kind = 'USER' ORDER BY createdAtMillis DESC LIMIT :limit")
+    fun getRecentUserTransactions(limit: Int): Flow<List<TransactionEntity>>
+
+    /** Used for the "Add again?" prompt. */
+    @Query(
+        "SELECT COUNT(*) FROM transactions WHERE isDeleted = 0 AND kind = 'USER' AND type = :type " +
+            "AND amountPaise = :amountPaise AND subcategoryId IS :subcategoryId AND accountId = :accountId " +
+            "AND createdAtMillis >= :sinceMillis"
+    )
+    suspend fun countRecentIdentical(
+        type: String,
+        amountPaise: Long,
+        subcategoryId: String?,
+        accountId: String,
+        sinceMillis: Long
+    ): Int
+
+    @Insert
+    suspend fun insertTransactionEdit(edit: TransactionEditEntity)
+
+    @Query("SELECT * FROM transaction_edits WHERE transactionId = :transactionId ORDER BY editedAtMillis DESC")
+    fun getTransactionEdits(transactionId: String): Flow<List<TransactionEditEntity>>
+
     /** Includes deleted rows: the (item, due date) pair stays reserved. */
     @Query("SELECT * FROM transactions WHERE plannedItemId = :plannedItemId AND dueDateMillis = :dueDateMillis LIMIT 1")
     suspend fun getPlannedInstance(plannedItemId: String, dueDateMillis: Long): TransactionEntity?
@@ -181,7 +211,8 @@ interface ArthlyDao {
                 WHEN status = 'PAID' AND type IN ('EXPENSE', 'CONTRIBUTION') THEN amountPaise
                 WHEN status = 'PAID' AND type = 'REFUND' THEN -amountPaise
                 ELSE 0 END) AS paidPaise,
-            SUM(CASE WHEN status = 'UNPAID' AND type != 'INCOME' THEN amountPaise ELSE 0 END) AS pendingPaise
+            SUM(CASE WHEN status = 'UNPAID' AND type IN ('EXPENSE', 'CONTRIBUTION') THEN amountPaise ELSE 0 END)
+                AS pendingPaise
         FROM transactions
         WHERE cycleId = :cycleId AND isDeleted = 0 AND fundingSourceId IS NULL AND categoryKeySnapshot IS NOT NULL
         GROUP BY subcategoryId, categoryKeySnapshot
@@ -196,7 +227,8 @@ interface ArthlyDao {
                 WHEN status = 'PAID' AND type IN ('EXPENSE', 'CONTRIBUTION') THEN amountPaise
                 WHEN status = 'PAID' AND type = 'REFUND' THEN -amountPaise
                 ELSE 0 END) AS paidPaise,
-            SUM(CASE WHEN status = 'UNPAID' AND type != 'INCOME' THEN amountPaise ELSE 0 END) AS pendingPaise
+            SUM(CASE WHEN status = 'UNPAID' AND type IN ('EXPENSE', 'CONTRIBUTION') THEN amountPaise ELSE 0 END)
+                AS pendingPaise
         FROM transactions
         WHERE cycleId = :cycleId AND isDeleted = 0 AND fundingSourceId IS NULL AND categoryKeySnapshot IS NOT NULL
         GROUP BY subcategoryId, categoryKeySnapshot
@@ -305,6 +337,23 @@ interface ArthlyDao {
         """
     )
     fun getFundBalances(): Flow<List<LedgerBalance>>
+
+    @Query(
+        """
+        SELECT f.openingBalancePaise + COALESCE(SUM(CASE
+            WHEN t.fundingSourceId = f.id AND t.type = 'EXPENSE' THEN -t.amountPaise
+            WHEN t.fundingSourceId = f.id AND t.type = 'REFUND' THEN t.amountPaise
+            WHEN t.fundId = f.id AND t.type = 'CONTRIBUTION' THEN t.amountPaise
+            WHEN t.fundId = f.id AND t.type = 'WITHDRAWAL' THEN -t.amountPaise
+            ELSE 0 END), 0)
+        FROM fund_profiles f
+        LEFT JOIN transactions t
+            ON (t.fundId = f.id OR t.fundingSourceId = f.id) AND t.isDeleted = 0 AND t.status = 'PAID'
+        WHERE f.id = :id
+        GROUP BY f.id
+        """
+    )
+    suspend fun getFundBalanceDirect(id: String): Long?
 
     // --- Accounts ---
     @Query("SELECT * FROM accounts")

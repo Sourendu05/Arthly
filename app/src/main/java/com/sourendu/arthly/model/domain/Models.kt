@@ -118,6 +118,17 @@ interface BudgetFigures {
         )
     val isOverspent: Boolean get() = leftPaise < 0
     val overspentPaise: Long get() = if (leftPaise < 0) -leftPaise else 0L
+
+    /** Paid and pending as a share of what was available; above 1 when overspent. */
+    val usedFraction: Float
+        get() = when {
+            totalAvailablePaise > 0 -> (paidPaise + pendingPaise).toFloat() / totalAvailablePaise
+            paidPaise + pendingPaise > 0 -> 1f
+            else -> 0f
+        }
+
+    /** 80% used or more, but not over yet. */
+    val isNearLimit: Boolean get() = !isOverspent && usedFraction >= 0.8f
 }
 
 data class CategorySummary(
@@ -167,7 +178,9 @@ data class CycleDashboardState(
     /** Null while the next salary isn't due; 0 on the expected day, then the days since. */
     val salaryOverdueDays: Int? = null,
     /** True for 24 hours after a credit, while nothing else has been recorded in the cycle. */
-    val canUndoSalaryCredit: Boolean = false
+    val canUndoSalaryCredit: Boolean = false,
+    /** Income recorded by hand this cycle. It is part of [unallocatedPaise]. */
+    val extraIncomePaise: Long = 0L
 )
 
 data class CategoryAllocation(val key: CategoryKey, val allocatedPaise: Long)
@@ -205,7 +218,8 @@ data class BillItem(
     val dueDayOfMonth: Int,
     val isPaid: Boolean,
     val isOverdue: Boolean,
-    val transactionId: String?
+    val transactionId: String?,
+    val isSkipped: Boolean = false
 )
 
 data class FundSummary(
@@ -235,5 +249,24 @@ data class TransactionItem(
     val accountName: String,
     val fundingSourceId: String?,
     val note: String,
-    val isFundFunded: Boolean
+    val isFundFunded: Boolean,
+    val kind: TransactionKind = TransactionKind.USER,
+    val createdAtMillis: Long = 0L,
+    val fundId: String? = null
 )
+
+/** What the user enters to record or change a transaction. */
+data class TransactionDraft(
+    val type: TransactionType,
+    val amountPaise: Long,
+    /** Null only for income. */
+    val subcategoryId: String?,
+    val accountId: String,
+    val status: TransactionStatus,
+    val dateMillis: Long,
+    val note: String,
+    val fundingSourceId: String? = null
+)
+
+/** One logged change to an entry of a closed cycle. */
+data class TransactionEdit(val editedAtMillis: Long, val summary: String)

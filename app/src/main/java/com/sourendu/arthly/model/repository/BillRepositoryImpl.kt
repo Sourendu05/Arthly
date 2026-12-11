@@ -6,6 +6,7 @@ import com.sourendu.arthly.model.database.PlannedItemEntity
 import com.sourendu.arthly.model.database.TransactionEntity
 import com.sourendu.arthly.model.domain.BillItem
 import com.sourendu.arthly.model.domain.BudgetRuleException
+import com.sourendu.arthly.model.domain.CategoryBehaviour
 import com.sourendu.arthly.model.domain.CategoryKey
 import com.sourendu.arthly.model.domain.CyclePlanner
 import com.sourendu.arthly.model.domain.DashboardCalculator
@@ -55,19 +56,16 @@ class BillRepositoryImpl @Inject constructor(
         dueDayOfMonth: Int
     ): String = db.write {
         requireNameAndAmount(name, amountPaise)
+        requireSpendCategory(categoryKey)
 
-        val existing = plan.findActiveSubcategory(categoryKey, name)
-        val subId = if (existing != null) {
-            plan.adoptSubcategory(existing, amountPaise, RolloverPolicy.CARRY_FORWARD)
-        } else {
-            plan.addSubcategory(
-                categoryKey = categoryKey,
-                name = name,
-                allocatedPaise = amountPaise,
-                rolloverPolicy = RolloverPolicy.CARRY_FORWARD,
-                isRecurring = true
-            )
-        }
+        // Always a new subcategory: a name already in use is rejected rather than taken over.
+        val subId = plan.addSubcategory(
+            categoryKey = categoryKey,
+            name = name,
+            allocatedPaise = amountPaise,
+            rolloverPolicy = RolloverPolicy.CARRY_FORWARD,
+            isRecurring = true
+        )
         addPlannedItem(name = name.trim(), amountPaise = amountPaise, subcategoryId = subId, dueDayOfMonth = dueDayOfMonth)
     }
 
@@ -82,6 +80,7 @@ class BillRepositoryImpl @Inject constructor(
 
         val item = dao.getAllPlannedItemsDirect().firstOrNull { it.id == id }
         if (item != null) {
+            if (plan.findById(item.subcategoryId)?.categoryKey != categoryKey) requireSpendCategory(categoryKey)
             plan.reshapeSubcategory(item.subcategoryId, categoryKey, name, item.amountPaise, amountPaise)
             updateItem(item.copy(name = name.trim(), amountPaise = amountPaise, dueDayOfMonth = dueDayOfMonth))
         }
@@ -131,6 +130,9 @@ class BillRepositoryImpl @Inject constructor(
     }
 
     override suspend fun markBillPaid(billId: String, paidAmountPaise: Long?, accountId: String?) = db.write {
+        if (paidAmountPaise != null && paidAmountPaise <= 0) {
+            throw BudgetRuleException("Amount must be greater than zero.")
+        }
         val instance = instanceToPay(billId)
         if (instance != null) {
             dao.updateTransaction(
@@ -145,7 +147,8 @@ class BillRepositoryImpl @Inject constructor(
     }
 
     override suspend fun markBillUnpaid(billId: String) = db.write {
-        billInstances(billId).lastOrNull { it.status == TransactionStatus.PAID }?.let {
+        // Also brings back a skipped instance.
+        billInstances(billId).lastOrNull { it.status != TransactionStatus.UNPAID }?.let {
             dao.updateTransaction(it.copy(status = TransactionStatus.UNPAID))
         }
         Unit
@@ -164,6 +167,12 @@ class BillRepositoryImpl @Inject constructor(
                 .filter { it.status == TransactionStatus.UNPAID }
                 .forEach { dao.setTransactionsDeleted(listOf(it.id), true) }
             plan.releaseAllocation(item.subcategoryId, item.amountPaise)
+        }
+    }
+
+    private fun requireSpendCategory(categoryKey: CategoryKey) {
+        if (categoryKey.behaviour != CategoryBehaviour.SPEND) {
+            throw BudgetRuleException("Bills go in Essentials, Lifestyle or Commitments. Add savings as a goal.")
         }
     }
 

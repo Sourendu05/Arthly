@@ -17,4 +17,11 @@ sealed interface Screen {
 
     @Serializable
     data object Activity : Screen
+
+    @Serializable
+    data object Settings : Screen
+
+    /** One ledger row, to view or edit. */
+    @Serializable
+    data class TransactionDetail(val id: String) : Screen
 }

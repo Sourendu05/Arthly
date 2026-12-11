@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Payments
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -28,11 +29,14 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,7 +49,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sourendu.arthly.model.domain.Account
+import com.sourendu.arthly.model.domain.BillItem
 import com.sourendu.arthly.model.domain.CategorySummary
+import com.sourendu.arthly.model.domain.FundOverview
 import com.sourendu.arthly.model.domain.CycleDashboardState
 import com.sourendu.arthly.model.domain.FundSummary
 import com.sourendu.arthly.model.domain.PaceStatus
@@ -57,8 +64,24 @@ import com.sourendu.arthly.ui.theme.SoftWarning
 import com.sourendu.arthly.ui.theme.getCategoryColor
 import com.sourendu.arthly.view.components.AllocationDonut
 import com.sourendu.arthly.view.components.BillCard
+import com.sourendu.arthly.view.components.BudgetStatusText
+import com.sourendu.arthly.view.components.Formats
+import com.sourendu.arthly.view.components.MarkPaidSheet
+import com.sourendu.arthly.view.components.SplitBar
+import com.sourendu.arthly.view.components.TransactionRow
 import com.sourendu.arthly.view.components.SalaryCreditDialog
 import com.sourendu.arthly.viewmodel.HomeUiState
+import kotlinx.coroutines.delay
+
+private const val ALERT_MILLIS = 5_000L
+
+/** What Home can do with a bill instance. */
+class BillActions(
+    val accounts: List<Account>,
+    val onPay: (instanceId: String, amountPaise: Long, accountId: String) -> Unit,
+    val onSkip: (instanceId: String) -> Unit,
+    val onUnpay: (instanceId: String) -> Unit
+)
 
 /** Everything the salary credit flow needs from outside Home. */
 class SalaryCreditActions(
@@ -73,10 +96,12 @@ class SalaryCreditActions(
 fun HomeScreen(
     homeState: HomeUiState,
     salary: SalaryCreditActions,
-    onMarkBillPaid: (billId: String) -> Unit,
-    onMarkBillUnpaid: (billId: String) -> Unit,
+    bills: BillActions,
     onNavigateToBudget: () -> Unit,
     onNavigateToActivity: () -> Unit,
+    onNavigateToHistory: () -> Unit,
+    onOpenTransaction: (id: String) -> Unit,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     when (homeState) {
@@ -87,10 +112,12 @@ fun HomeScreen(
         is HomeUiState.Ready -> HomeContent(
             dashboardState = homeState.dashboard,
             salary = salary,
-            onMarkBillPaid = onMarkBillPaid,
-            onMarkBillUnpaid = onMarkBillUnpaid,
+            bills = bills,
             onNavigateToBudget = onNavigateToBudget,
             onNavigateToActivity = onNavigateToActivity,
+            onNavigateToHistory = onNavigateToHistory,
+            onOpenTransaction = onOpenTransaction,
+            onOpenSettings = onOpenSettings,
             modifier = modifier
         )
     }
@@ -154,12 +181,15 @@ private fun cycleStatusText(state: CycleDashboardState): String {
 private fun HomeContent(
     dashboardState: CycleDashboardState,
     salary: SalaryCreditActions,
-    onMarkBillPaid: (billId: String) -> Unit,
-    onMarkBillUnpaid: (billId: String) -> Unit,
+    bills: BillActions,
     onNavigateToBudget: () -> Unit,
     onNavigateToActivity: () -> Unit,
+    onNavigateToHistory: () -> Unit,
+    onOpenTransaction: (id: String) -> Unit,
+    onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    var payingBill by remember { mutableStateOf<BillItem?>(null) }
     var showSalaryDialog by remember { mutableStateOf(false) }
     var confirmUndo by remember { mutableStateOf(false) }
 
@@ -203,30 +233,23 @@ private fun HomeContent(
                 )
             }
 
+            // Prominent once salary is due; a quiet link before then, for an early credit.
+            if (dashboardState.salaryOverdueDays == null) {
+                TextButton(onClick = { showSalaryDialog = true }) { Text("Credit salary") }
+            }
+            IconButton(onClick = onOpenSettings) {
+                Icon(imageVector = Icons.Default.Settings, contentDescription = "Settings")
+            }
+        }
+
+        if (dashboardState.salaryOverdueDays != null) {
             Button(
                 onClick = { showSalaryDialog = true },
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                ),
-                contentPadding = ButtonDefaults.ButtonWithIconContentPadding
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Payments,
-                        contentDescription = "Credit Salary",
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "Salary Credit",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+                Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text("  Salary arrived? Credit it")
             }
         }
 
@@ -236,8 +259,16 @@ private fun HomeContent(
             }
         }
 
-        // 2. High-priority Alert (Single summary strip)
+        // 2. One alert at a time, taking turns
         if (dashboardState.alerts.isNotEmpty()) {
+            var alertIndex by remember { mutableIntStateOf(0) }
+            LaunchedEffect(dashboardState.alerts) {
+                alertIndex = 0
+                while (dashboardState.alerts.size > 1) {
+                    delay(ALERT_MILLIS)
+                    alertIndex = (alertIndex + 1) % dashboardState.alerts.size
+                }
+            }
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = SoftWarning.copy(alpha = 0.12f),
@@ -255,7 +286,7 @@ private fun HomeContent(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = dashboardState.alerts.first(),
+                        text = dashboardState.alerts.getOrElse(alertIndex) { dashboardState.alerts.first() },
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -412,7 +443,7 @@ private fun HomeContent(
                     AllocationDonut(
                         categories = dashboardState.categories,
                         unallocatedPaise = dashboardState.unallocatedPaise,
-                        totalIncomePaise = dashboardState.salaryIncomePaise,
+                        totalIncomePaise = dashboardState.salaryIncomePaise + dashboardState.extraIncomePaise,
                         size = 170.dp,
                         strokeWidth = 20.dp
                     )
@@ -453,19 +484,53 @@ private fun HomeContent(
                 }
 
                 dashboardState.upcomingBills.forEach { bill ->
-                    // An exact instance id, so an overdue bill and this month's are paid one at a time.
-                    val instanceId = bill.transactionId ?: bill.id
                     BillCard(
                         bill = bill,
-                        onTogglePaid = { isPaid ->
-                            if (isPaid) onMarkBillPaid(instanceId) else onMarkBillUnpaid(instanceId)
-                        }
+                        onPay = { payingBill = bill },
+                        onUndo = { bills.onUnpay(bill.transactionId ?: bill.id) }
+                    )
+                }
+            }
+        }
+
+        // 6. Savings, then what was recorded last
+        FundsCard(
+            overview = FundOverview.of(dashboardState.fundProfiles, dashboardState.categories),
+            onClick = onNavigateToActivity
+        )
+
+        if (dashboardState.recentTransactions.isNotEmpty()) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Recent activity", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    TextButton(onClick = onNavigateToHistory) { Text("History") }
+                }
+                dashboardState.recentTransactions.forEach { item ->
+                    TransactionRow(
+                        item = item,
+                        subtitle = "${item.subcategoryName} • ${Formats.shortDate(item.dateMillis)}",
+                        onClick = { onOpenTransaction(item.id) }
                     )
                 }
             }
         }
 
         Spacer(modifier = Modifier.height(72.dp))
+    }
+
+    payingBill?.let { bill ->
+        MarkPaidSheet(
+            bill = bill,
+            accounts = bills.accounts,
+            // An exact instance id, so an overdue bill and this month's are paid one at a time.
+            onPay = { amount, account -> bills.onPay(bill.transactionId ?: bill.id, amount, account) },
+            onSkip = { bills.onSkip(bill.transactionId ?: bill.id) },
+            onDismiss = { payingBill = null }
+        )
     }
 
     if (showSalaryDialog) {
@@ -495,13 +560,48 @@ private fun HomeContent(
 }
 
 @Composable
+private fun FundsCard(overview: FundOverview, onClick: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Open funds", onClick = onClick),
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+    ) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Funds", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    overview.totalPaise.toFormattedRupees(),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            overview.monthsOfCoverTenths?.let {
+                Text(
+                    "Safety Net covers ${it / 10}.${it % 10} months of essentials",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            val goal = overview.nearestGoal
+            if (goal != null) {
+                Text(
+                    "Nearest goal: ${goal.name}, ${goal.currentBalancePaise.toFormattedRupees()} of " +
+                        goal.targetAmountPaise!!.toFormattedRupees(),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun BucketSummaryRow(
     category: CategorySummary,
     onClick: () -> Unit
 ) {
     val catColor = getCategoryColor(category.key)
-    val total = if (category.totalAvailablePaise > 0) category.totalAvailablePaise.toFloat() else 1f
-    val paidFraction = (category.paidPaise.toFloat() / total).coerceIn(0f, 1f)
 
     Column(
         modifier = Modifier
@@ -539,31 +639,9 @@ private fun BucketSummaryRow(
 
             Spacer(modifier = Modifier.size(8.dp))
 
-            Text(
-                text = if (category.isOverspent) "Over by ${category.overspentPaise.toFormattedRupees()}" else "${category.leftPaise.toFormattedRupees()} left",
-                style = MaterialTheme.typography.bodySmall,
-                fontWeight = FontWeight.Bold,
-                color = if (category.isOverspent) SoftOverspend else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            BudgetStatusText(category)
         }
 
-        // Progress bar
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(3.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant)
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(paidFraction)
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp))
-                    .background(if (category.isOverspent) SoftOverspend else catColor)
-            )
-        }
+        SplitBar(category, catColor)
     }
 }

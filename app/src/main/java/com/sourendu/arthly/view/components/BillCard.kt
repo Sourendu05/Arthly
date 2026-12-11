@@ -47,7 +47,10 @@ import com.sourendu.arthly.ui.theme.getCategoryColor
 @Composable
 fun BillCard(
     bill: BillItem,
-    onTogglePaid: (Boolean) -> Unit,
+    /** Asked for an unpaid bill: the caller confirms the amount. */
+    onPay: () -> Unit,
+    /** Puts a paid or skipped bill back to unpaid. */
+    onUndo: () -> Unit,
     onEdit: (() -> Unit)? = null,
     onDelete: (() -> Unit)? = null,
     modifier: Modifier = Modifier
@@ -94,7 +97,8 @@ fun BillCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${bill.categoryKey.displayName} • Day ${bill.dueDayOfMonth}",
+                        text = "${bill.categoryKey.displayName} • Day ${bill.dueDayOfMonth}" +
+                            if (bill.isOverdue) " • Overdue" else "",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -151,10 +155,16 @@ fun BillCard(
                 )
 
                 // Toggle Button: Red Unpaid vs Green Paid
+                val done = bill.isPaid || bill.isSkipped
+                val status = when {
+                    bill.isPaid -> "Paid"
+                    bill.isSkipped -> "Skipped"
+                    else -> "Unpaid"
+                }
                 Button(
-                    onClick = { onTogglePaid(!bill.isPaid) },
+                    onClick = { if (done) onUndo() else onPay() },
                     shape = RoundedCornerShape(10.dp),
-                    colors = if (bill.isPaid) {
+                    colors = if (done) {
                         ButtonDefaults.buttonColors(
                             containerColor = SoftSuccess.copy(alpha = 0.15f),
                             contentColor = SoftSuccess
@@ -169,12 +179,12 @@ fun BillCard(
                     modifier = Modifier.height(34.dp)
                 ) {
                     Icon(
-                        imageVector = if (bill.isPaid) Icons.Default.Check else Icons.Default.Close,
-                        contentDescription = if (bill.isPaid) "Paid" else "Unpaid",
+                        imageVector = if (done) Icons.Default.Check else Icons.Default.Close,
+                        contentDescription = null,
                         modifier = Modifier.size(14.dp)
                     )
                     Text(
-                        text = if (bill.isPaid) "Paid" else "Unpaid",
+                        text = status,
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Bold
                     )

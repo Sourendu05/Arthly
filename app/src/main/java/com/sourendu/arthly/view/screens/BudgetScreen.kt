@@ -1,10 +1,8 @@
 package com.sourendu.arthly.view.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,13 +19,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PieChart
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -36,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,16 +44,20 @@ import com.sourendu.arthly.model.domain.CategoryKey
 import com.sourendu.arthly.model.domain.CategorySummary
 import com.sourendu.arthly.model.domain.CycleDashboardState
 import com.sourendu.arthly.model.domain.PlanSummary
+import com.sourendu.arthly.model.domain.SubcategorySummary
 import com.sourendu.arthly.model.domain.toFormattedRupees
-import com.sourendu.arthly.ui.theme.SoftOverspend
 import com.sourendu.arthly.ui.theme.getCategoryColor
+import com.sourendu.arthly.view.components.BudgetStatusText
+import com.sourendu.arthly.view.components.EditBudgetDialog
 import com.sourendu.arthly.view.components.EditPlanSplitsDialog
+import com.sourendu.arthly.view.components.SplitBar
 
 @Composable
 fun BudgetScreen(
     dashboardState: CycleDashboardState?,
     plan: PlanSummary?,
     onRemoveSubcategory: (subcategoryId: String) -> Unit,
+    onSetBudget: (subcategoryId: String, paise: Long) -> Unit,
     onUpdatePlanSplits: (splitsBps: Map<CategoryKey, Int>, applyNow: Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -65,6 +66,7 @@ fun BudgetScreen(
     var showEditSplitsDialog by remember { mutableStateOf(false) }
     // Saving a plan for the next salary changes nothing here, so say so instead of looking broken.
     var planAppliesNext by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf<String?>(null) }
 
     Column(
         modifier = modifier
@@ -80,18 +82,14 @@ fun BudgetScreen(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Budget & Allocations",
+                    text = "Budget",
                     style = MaterialTheme.typography.headlineMedium,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = "5 buckets & subcategories",
+                    text = "Unallocated: ${dashboardState.unallocatedPaise.toFormattedRupees()}",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
@@ -99,11 +97,7 @@ fun BudgetScreen(
                 onClick = { showEditSplitsDialog = true },
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.PieChart,
-                    contentDescription = "Edit Split",
-                    modifier = Modifier.size(16.dp)
-                )
+                Icon(Icons.Default.PieChart, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.size(6.dp))
                 Text("Split %")
             }
@@ -130,16 +124,26 @@ fun BudgetScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            dashboardState.categories.forEach { cat ->
-                CategoryBudgetCard(
-                    category = cat,
-                    onRemoveSubcategory = onRemoveSubcategory
-                )
+            dashboardState.categories.forEach { category ->
+                CategoryBudgetCard(category = category, onEdit = { editing = it.id })
             }
-
             Spacer(modifier = Modifier.height(72.dp))
         }
     }
+
+    // Looked up each time, so the dialog follows the data.
+    dashboardState.categories.firstOrNull { category -> category.subcategories.any { it.id == editing } }
+        ?.let { category ->
+            val sub = category.subcategories.first { it.id == editing }
+            val removable = !sub.isRecurring && !sub.name.equals("Other", ignoreCase = true)
+            EditBudgetDialog(
+                category = category,
+                sub = sub,
+                onSave = { onSetBudget(sub.id, it) },
+                onRemove = if (removable) ({ onRemoveSubcategory(sub.id) }) else null,
+                onDismiss = { editing = null }
+            )
+        }
 
     if (showEditSplitsDialog) {
         // The saved plan is the source of truth, so decimal shares survive a round trip.
@@ -156,18 +160,16 @@ fun BudgetScreen(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun CategoryBudgetCard(
+private fun CategoryBudgetCard(
     category: CategorySummary,
-    onRemoveSubcategory: (String) -> Unit,
+    onEdit: (SubcategorySummary) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    var expanded by remember { mutableStateOf(true) }
-    var activeDeleteSubId by remember { mutableStateOf<String?>(null) }
-
-    val catColor = getCategoryColor(category.key)
+    var expanded by rememberSaveable { mutableStateOf(true) }
+    val color = getCategoryColor(category.key)
     val userSubs = category.subcategories.filter { !it.isGeneral }
+    val unbudgeted = category.subcategories.firstOrNull { it.isGeneral }?.allocatedPaise ?: 0L
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -176,177 +178,94 @@ fun CategoryBudgetCard(
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            modifier = Modifier.fillMaxWidth().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Header: Category Name, Left / Total, and Expand Arrow
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { expanded = !expanded },
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .clickable(onClickLabel = if (expanded) "Collapse" else "Expand") { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(12.dp)
-                            .clip(CircleShape)
-                            .background(catColor)
+                Box(Modifier.size(12.dp).clip(CircleShape).background(color))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = category.key.displayName,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = category.key.displayName,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = category.key.description,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    // Show X/Y format (Left of Total)
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = if (category.isOverspent) {
-                                "Over by ${category.overspentPaise.toFormattedRupees()}"
-                            } else {
-                                "${category.leftPaise.toFormattedRupees()} left"
-                            },
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = if (category.isOverspent) SoftOverspend else MaterialTheme.colorScheme.primary,
-                            maxLines = 1
-                        )
-                        Text(
-                            text = "of ${category.totalAvailablePaise.toFormattedRupees()}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1
-                        )
-                    }
-                    Icon(
-                        imageVector = if (expanded) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
-                        contentDescription = "Expand",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
+                    Text(
+                        text = "${category.totalAvailablePaise.toFormattedRupees()} • " +
+                            "${unbudgeted.toFormattedRupees()} unbudgeted",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                BudgetStatusText(category)
+                Icon(
+                    imageVector = if (expanded) Icons.Default.ExpandMore else Icons.Default.ChevronRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
             }
+            SplitBar(category, color)
 
             AnimatedVisibility(visible = expanded) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (userSubs.isEmpty()) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(
-                                text = "No custom subcategories yet. Add via bills, goals, or +.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(12.dp)
-                            )
-                        }
-                    } else {
-                        // Subcategories List
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            userSubs.forEach { sub ->
-                                // Requirement 4: Delete button only for non-recurring ad-hoc subcategories upon holding card
-                                val isDeletable = !sub.isRecurring && !sub.name.equals("Other", ignoreCase = true)
-                                val isActionVisible = activeDeleteSubId == sub.id && isDeletable
-
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .combinedClickable(
-                                            onClick = {},
-                                            onLongClick = {
-                                                if (isDeletable) {
-                                                    activeDeleteSubId = if (activeDeleteSubId == sub.id) null else sub.id
-                                                }
-                                            }
-                                        )
-                                        .padding(vertical = 4.dp, horizontal = 4.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = sub.name,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (sub.paidPaise > 0) {
-                                            Text(
-                                                text = "${sub.paidPaise.toFormattedRupees()} spent",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(
-                                            text = sub.allocatedPaise.toFormattedRupees(),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-
-                                        if (isActionVisible) {
-                                            IconButton(
-                                                onClick = {
-                                                    activeDeleteSubId = null
-                                                    onRemoveSubcategory(sub.id)
-                                                },
-                                                modifier = Modifier.size(24.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.DeleteOutline,
-                                                    contentDescription = "Delete",
-                                                    tint = MaterialTheme.colorScheme.error,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    userSubs.forEach { sub ->
+                        SubcategoryRow(sub = sub, color = color, onEdit = onEdit)
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SubcategoryRow(
+    sub: SubcategorySummary,
+    color: androidx.compose.ui.graphics.Color,
+    onEdit: (SubcategorySummary) -> Unit
+) {
+    // "Other" has no budget of its own; it only shows what went there.
+    val isOther = sub.name.equals("Other", ignoreCase = true)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            .clickable(enabled = !isOther, onClickLabel = "Edit budget") { onEdit(sub) }
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(
+                text = sub.name,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = if (isOther) "${(sub.paidPaise + sub.pendingPaise).toFormattedRupees()} spent"
+                else sub.totalAvailablePaise.toFormattedRupees(),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold
+            )
+        }
+        if (!isOther) {
+            SplitBar(sub, color)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                val pending = if (sub.pendingPaise > 0) " • ${sub.pendingPaise.toFormattedRupees()} pending" else ""
+                Text(
+                    text = "${sub.paidPaise.toFormattedRupees()} paid$pending",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                BudgetStatusText(sub)
             }
         }
     }

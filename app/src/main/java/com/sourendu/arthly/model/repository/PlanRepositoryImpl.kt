@@ -42,12 +42,42 @@ class PlanRepositoryImpl @Inject constructor(
     override fun isSetupCompleted(): Flow<Boolean> =
         dao.getPlanSettings().map { it?.isSetupCompleted == true }.distinctUntilChanged()
 
-    override fun isAppLockEnabled(): Flow<Boolean> =
-        dao.getPlanSettings().map { it?.isAppLockEnabled == true }.distinctUntilChanged()
+    override suspend fun updateSalarySettings(monthlySalaryPaise: Long, salaryDay: Int) = db.write {
+        if (monthlySalaryPaise <= 0) throw BudgetRuleException("Enter your monthly salary.")
+        if (salaryDay !in 1..31) throw BudgetRuleException("The salary day must be between 1 and 31.")
+        val current = dao.getPlanSettingsDirect() ?: throw BudgetRuleException("Finish setup first.")
+        dao.insertPlanSettings(current.copy(monthlySalaryPaise = monthlySalaryPaise, salaryDay = salaryDay))
+    }
 
-    override suspend fun setAppLockEnabled(enabled: Boolean) = db.write {
-        val current = dao.getPlanSettingsDirect()
-        if (current != null) dao.insertPlanSettings(current.copy(isAppLockEnabled = enabled))
+    override suspend fun setSubcategoryBudget(subcategoryId: String, allocatedPaise: Long) = db.write {
+        if (allocatedPaise < 0) throw BudgetRuleException("Budget cannot be negative.")
+        val sub = findById(subcategoryId)?.takeIf { !it.isArchived }
+            ?: throw BudgetRuleException("Pick a subcategory.")
+        if (sub.isSharedBucket) throw BudgetRuleException("\"${sub.name}\" has no budget of its own.")
+
+        keepingGeneralBalanced(listOf(sub.categoryKey)) {
+            dao.getActiveCycleDirect()?.let { cycle ->
+                val budget = dao.getSubBudget(cycle.id, sub.id)
+                if (budget != null) dao.updateSubBudget(budget.copy(allocatedPaise = allocatedPaise))
+                else insertSubBudget(cycle.id, sub.id, allocatedPaise, RolloverPolicy.RESET)
+            }
+            // For a goal, the budget is its monthly contribution; the two must not drift apart.
+            if (allocatedPaise > 0) {
+                dao.getFundBySubcategory(sub.id)?.let {
+                    dao.updateFund(it.copy(monthlyContributionPaise = allocatedPaise))
+                }
+            }
+            if (sub.isRecurring) {
+                val planned = dao.getPlanSubAllocationsDirect().firstOrNull { it.subcategoryId == sub.id }
+                if (planned == null) {
+                    insertPlanSubAllocation(sub.id, sub.categoryKey, allocatedPaise, RolloverPolicy.RESET)
+                } else {
+                    dao.insertPlanSubAllocations(
+                        listOf(planned.copy(mode = AllocationMode.FIXED, value = allocatedPaise))
+                    )
+                }
+            }
+        }
     }
 
     override fun getPlan(): Flow<PlanSummary?> =
@@ -183,29 +213,6 @@ class PlanRepositoryImpl @Inject constructor(
 
     internal suspend fun findById(subcategoryId: String): SubcategoryEntity? =
         dao.getAllSubcategoriesDirect().firstOrNull { it.id == subcategoryId }
-
-    internal suspend fun findActiveSubcategory(categoryKey: CategoryKey, name: String): SubcategoryEntity? =
-        activeSiblings(categoryKey).firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }
-
-    /**
-     * A bill or goal joining an existing subcategory makes it permanent and adds its amount to
-     * the budget, mirroring what [releaseAllocation] takes back. "Other" is shared and unchanged.
-     */
-    internal suspend fun adoptSubcategory(
-        sub: SubcategoryEntity,
-        amountPaise: Long,
-        rolloverPolicy: RolloverPolicy
-    ): String {
-        if (sub.isSharedBucket) return sub.id
-        keepingGeneralBalanced(listOf(sub.categoryKey)) {
-            dao.updateSubcategory(sub.copy(isRecurring = true))
-            if (dao.getPlanSubAllocationsDirect().none { it.subcategoryId == sub.id }) {
-                insertPlanSubAllocation(sub.id, sub.categoryKey, 0L, rolloverPolicy)
-            }
-            shiftAllocation(sub.id, amountPaise)
-        }
-        return sub.id
-    }
 
     /**
      * Renames or moves the subcategory behind a bill or goal and shifts its budget by the change

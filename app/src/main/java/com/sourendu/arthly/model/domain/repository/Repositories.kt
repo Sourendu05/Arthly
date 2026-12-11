@@ -4,6 +4,9 @@ import com.sourendu.arthly.model.domain.Account
 import com.sourendu.arthly.model.domain.AccountType
 import com.sourendu.arthly.model.domain.BillItem
 import com.sourendu.arthly.model.domain.CategoryKey
+import com.sourendu.arthly.model.domain.CycleInfo
+import com.sourendu.arthly.model.domain.TransactionDraft
+import com.sourendu.arthly.model.domain.TransactionEdit
 import com.sourendu.arthly.model.domain.CycleDashboardState
 import com.sourendu.arthly.model.domain.FundSummary
 import com.sourendu.arthly.model.domain.PlanSummary
@@ -58,9 +61,13 @@ interface CycleRepository {
 /** The reusable plan, subcategories and this cycle's allocations. */
 interface PlanRepository {
     fun isSetupCompleted(): Flow<Boolean>
-    fun isAppLockEnabled(): Flow<Boolean>
-    suspend fun setAppLockEnabled(enabled: Boolean)
     fun getPlan(): Flow<PlanSummary?>
+
+    /** The expected salary and credit day, used from the next credit. */
+    suspend fun updateSalarySettings(monthlySalaryPaise: Long, salaryDay: Int)
+
+    /** Sets this cycle's budget of a subcategory and, if recurring, the plan's. */
+    suspend fun setSubcategoryBudget(subcategoryId: String, allocatedPaise: Long)
 
     /** The plan applies from the next cycle; [applyNow] also rewrites the open one. */
     suspend fun updatePlanCategorySplits(splitsBps: Map<CategoryKey, Int>, applyNow: Boolean = false)
@@ -83,10 +90,29 @@ interface PlanRepository {
 interface LedgerRepository {
     fun getAllTransactions(): Flow<List<TransactionItem>>
 
+    /** Newest first. */
+    fun getCycleTransactions(cycleId: String): Flow<List<TransactionItem>>
+
+    /** Every cycle, newest first. */
+    fun getCycles(): Flow<List<CycleInfo>>
+
+    /** The user's latest entries, most recently typed first. */
+    fun getRecentEntries(): Flow<List<TransactionItem>>
+
+    /** Null once deleted. */
+    fun getTransaction(id: String): Flow<TransactionItem?>
+    fun getTransactionEdits(id: String): Flow<List<TransactionEdit>>
+
+    /** Whether the same thing was recorded within the last minute. */
+    suspend fun isRecentDuplicate(draft: TransactionDraft): Boolean
+
+    /** Changes one of the user's own rows. Changes in a closed cycle are logged. */
+    suspend fun editTransaction(id: String, draft: TransactionDraft)
+
     suspend fun addTransaction(
         type: TransactionType,
         amountPaise: Long,
-        subcategoryId: String,
+        subcategoryId: String?,
         accountId: String,
         status: TransactionStatus = TransactionStatus.PAID,
         dateMillis: Long? = null,

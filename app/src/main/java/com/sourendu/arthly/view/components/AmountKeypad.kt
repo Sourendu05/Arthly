@@ -1,7 +1,9 @@
 package com.sourendu.arthly.view.components
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +25,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.sourendu.arthly.model.domain.AmountInput
 
+private const val DELETE = "DEL"
+
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AmountKeypad(
     amountText: String,
@@ -45,10 +51,7 @@ fun AmountKeypad(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                     modifier = Modifier
                         .weight(1f)
-                        .clickable {
-                            val current = amountText.toLongOrNull() ?: 0L
-                            onAmountChange((current + addVal).toString())
-                        }
+                        .clickable { onAmountChange(AmountInput.add(amountText, addVal)) }
                 ) {
                     Box(
                         modifier = Modifier.padding(vertical = 8.dp),
@@ -70,7 +73,7 @@ fun AmountKeypad(
             listOf("1", "2", "3"),
             listOf("4", "5", "6"),
             listOf("7", "8", "9"),
-            listOf("C", "0", "DEL")
+            listOf(".", "0", DELETE)
         )
 
         buttons.forEach { row ->
@@ -82,28 +85,20 @@ fun AmountKeypad(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(52.dp)
+                            .height(48.dp)
                             .clip(RoundedCornerShape(14.dp))
                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                            .clickable {
-                                when (key) {
-                                    "C" -> onAmountChange("")
-                                    "DEL" -> {
-                                        if (amountText.isNotEmpty()) {
-                                            onAmountChange(amountText.dropLast(1))
-                                        }
-                                    }
-                                    else -> {
-                                        if (amountText.length < 9) {
-                                            val newText = if (amountText == "0") key else amountText + key
-                                            onAmountChange(newText)
-                                        }
-                                    }
+                            .combinedClickable(
+                                onLongClickLabel = if (key == DELETE) "Clear amount" else null,
+                                onLongClick = if (key == DELETE) ({ onAmountChange("") }) else null,
+                                onClick = {
+                                    val next = if (key == DELETE) amountText.dropLast(1) else amountText + key
+                                    onAmountChange(AmountInput.accept(amountText, next))
                                 }
-                            },
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (key == "DEL") {
+                        if (key == DELETE) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.Backspace,
                                 contentDescription = "Delete",
@@ -114,7 +109,7 @@ fun AmountKeypad(
                                 text = key,
                                 fontSize = 20.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (key == "C") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }

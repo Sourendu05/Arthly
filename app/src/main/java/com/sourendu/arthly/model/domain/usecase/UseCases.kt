@@ -3,8 +3,7 @@ package com.sourendu.arthly.model.domain.usecase
 import com.sourendu.arthly.model.domain.BudgetRuleException
 import com.sourendu.arthly.model.domain.CategoryKey
 import com.sourendu.arthly.model.domain.RolloverPolicy
-import com.sourendu.arthly.model.domain.TransactionStatus
-import com.sourendu.arthly.model.domain.TransactionType
+import com.sourendu.arthly.model.domain.TransactionDraft
 import com.sourendu.arthly.model.domain.repository.BillRepository
 import com.sourendu.arthly.model.domain.repository.CycleRepository
 import com.sourendu.arthly.model.domain.repository.FundRepository
@@ -69,18 +68,21 @@ class UndoSalaryCredit @Inject constructor(private val cycles: CycleRepository) 
 // region Ledger
 
 class AddTransaction @Inject constructor(private val ledger: LedgerRepository) {
-    suspend operator fun invoke(
-        type: TransactionType,
-        amountPaise: Long,
-        subcategoryId: String,
-        accountId: String,
-        status: TransactionStatus,
-        dateMillis: Long,
-        note: String,
-        fundingSourceId: String?
-    ): Outcome<String> = outcomeOf {
-        ledger.addTransaction(type, amountPaise, subcategoryId, accountId, status, dateMillis, note, fundingSourceId)
+    suspend operator fun invoke(draft: TransactionDraft): Outcome<String> = outcomeOf {
+        ledger.addTransaction(
+            draft.type, draft.amountPaise, draft.subcategoryId, draft.accountId, draft.status,
+            draft.dateMillis, draft.note, draft.fundingSourceId
+        )
     }
+}
+
+class EditTransaction @Inject constructor(private val ledger: LedgerRepository) {
+    suspend operator fun invoke(id: String, draft: TransactionDraft): Outcome<Unit> =
+        outcomeOf { ledger.editTransaction(id, draft) }
+}
+
+class ExportTransactionsCsv @Inject constructor(private val ledger: LedgerRepository) {
+    suspend operator fun invoke(): Outcome<String> = outcomeOf { ledger.exportTransactionsCsv() }
 }
 
 class DeleteTransactions @Inject constructor(private val ledger: LedgerRepository) {
@@ -100,6 +102,16 @@ class RestoreTransactions @Inject constructor(private val ledger: LedgerReposito
 class UpdatePlan @Inject constructor(private val plan: PlanRepository) {
     suspend operator fun invoke(splitsBps: Map<CategoryKey, Int>, applyNow: Boolean): Outcome<Unit> =
         outcomeOf { plan.updatePlanCategorySplits(splitsBps, applyNow) }
+}
+
+class SetSubcategoryBudget @Inject constructor(private val plan: PlanRepository) {
+    suspend operator fun invoke(subcategoryId: String, allocatedPaise: Long): Outcome<Unit> =
+        outcomeOf { plan.setSubcategoryBudget(subcategoryId, allocatedPaise) }
+}
+
+class UpdateSalarySettings @Inject constructor(private val plan: PlanRepository) {
+    suspend operator fun invoke(salaryPaise: Long, salaryDay: Int): Outcome<Unit> =
+        outcomeOf { plan.updateSalarySettings(salaryPaise, salaryDay) }
 }
 
 class AddSubcategory @Inject constructor(private val plan: PlanRepository) {
@@ -138,8 +150,18 @@ class UpsertBill @Inject constructor(private val bills: BillRepository) {
 
 class SetBillPaid @Inject constructor(private val bills: BillRepository) {
     /** [billId] is a bill or one of its instances. */
-    suspend operator fun invoke(billId: String, isPaid: Boolean): Outcome<Unit> =
-        outcomeOf { if (isPaid) bills.markBillPaid(billId) else bills.markBillUnpaid(billId) }
+    suspend operator fun invoke(
+        billId: String,
+        isPaid: Boolean,
+        paidAmountPaise: Long? = null,
+        accountId: String? = null
+    ): Outcome<Unit> = outcomeOf {
+        if (isPaid) bills.markBillPaid(billId, paidAmountPaise, accountId) else bills.markBillUnpaid(billId)
+    }
+}
+
+class SkipBill @Inject constructor(private val bills: BillRepository) {
+    suspend operator fun invoke(billId: String): Outcome<Unit> = outcomeOf { bills.skipBill(billId) }
 }
 
 class DeleteBill @Inject constructor(private val bills: BillRepository) {

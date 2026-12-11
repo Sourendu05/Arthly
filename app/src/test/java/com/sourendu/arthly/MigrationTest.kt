@@ -55,7 +55,7 @@ class MigrationTest {
             .addMigrations(*Migrations.ALL)
             .build()
         try {
-            assertThat(db.openHelper.writableDatabase.identityHash()).isEqualTo(V4_HASH)
+            assertThat(db.openHelper.writableDatabase.identityHash()).isEqualTo(V5_HASH)
             val dao = db.dao()
             val txs = dao.getAllTransactionsDirect().associateBy { it.id }
             val subs = dao.getAllSubcategoriesDirect().associateBy { it.id }
@@ -120,6 +120,23 @@ class MigrationTest {
             assertThat(migrated.count("SELECT COUNT(*) FROM budget_cycles WHERE previousCycleId IS NULL")).isEqualTo(1)
             assertThat(migrated.count("SELECT COUNT(*) FROM subcategories WHERE isArchived = 1 AND archivedByCreditOf IS NULL")).isEqualTo(1)
             assertThat(migrated.count("SELECT COUNT(*) FROM pragma_foreign_key_check")).isEqualTo(0)
+        } finally {
+            migrated.close()
+        }
+    }
+
+    @Test
+    fun version4Database_gainsTheEditLog() = runTest {
+        val dbPath = context.getDatabasePath("migration-v4.db").absolutePath
+        helper.createDatabase(dbPath, 4).apply {
+            assertThat(identityHash()).isEqualTo(V4_HASH)
+            close()
+        }
+
+        val migrated = helper.runMigrationsAndValidate(dbPath, 5, true, *Migrations.ALL)
+        try {
+            assertThat(migrated.identityHash()).isEqualTo(V5_HASH)
+            assertThat(migrated.count("SELECT COUNT(*) FROM transaction_edits")).isEqualTo(0)
         } finally {
             migrated.close()
         }
@@ -193,5 +210,6 @@ class MigrationTest {
         const val V2_HASH = "60b2391facca91d3c337a2703310a58b"
         const val V3_HASH = "e56a10a3305e81d0ce5650ab1cb6fd44"
         const val V4_HASH = "f6386d068987655f94551d05ccf637c6"
+        const val V5_HASH = "f0beea73859d1cf8fcd49e1c5aa10560"
     }
 }

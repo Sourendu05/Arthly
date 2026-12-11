@@ -40,7 +40,18 @@ object DashboardCalculator {
         // Null until the expected salary date; 0 on the day itself.
         val salaryOverdueDays = CyclePlanner.daysOverdue(today, window).takeIf { it >= 0 }
 
-        val unpaid = input.entries.filter { it.subcategoryId != null && it.status == TransactionStatus.UNPAID }
+        // Only bills: a future-dated expense is unpaid too, but it is not something to "mark paid".
+        val unpaid = input.entries.filter {
+            it.kind == TransactionKind.PLANNED && it.status == TransactionStatus.UNPAID
+        }
+        // Derived, so deleting or restoring the entry needs no bookkeeping.
+        val extraIncome = input.entries
+            .filter {
+                it.type == TransactionType.INCOME && it.kind != TransactionKind.SALARY &&
+                    it.status == TransactionStatus.PAID
+            }
+            .sumOf { it.amountPaise }
+        val unallocated = cycle.unallocatedPaise + extraIncome
         val upcoming = unpaid.sortedBy { it.dueOrDateMillis }
             .take(UPCOMING_BILLS)
             .map { billFrom(it, subsById, nowMillis, zone) }
@@ -53,7 +64,8 @@ object DashboardCalculator {
             daysRemaining = daysRemaining,
             totalDays = window.lengthDays,
             salaryIncomePaise = cycle.salaryIncomePaise,
-            unallocatedPaise = cycle.unallocatedPaise,
+            unallocatedPaise = unallocated,
+            extraIncomePaise = extraIncome,
             totalSpendLeftPaise = spendLeft,
             totalSpendPendingPaise = spendCategories.sumOf { it.pendingPaise },
             safePerDayPaise = BudgetEngine.calculateSafePerDay(spendLeft, daysRemaining),
@@ -67,11 +79,12 @@ object DashboardCalculator {
             upcomingBills = upcoming,
             fundProfiles = fundSummaries(input.funds, input.subcategories, input.entries),
             recentTransactions = input.entries
-                .filter { it.kind != TransactionKind.SALARY }
+                // What has actually happened: bills and future entries still to come are not "recent".
+                .filter { it.kind != TransactionKind.SALARY && it.status == TransactionStatus.PAID }
                 .take(RECENT_ENTRIES)
                 .map { transactionItem(it, subsById, accountsById) },
             alerts = alerts(
-                cycle = cycle,
+                unallocatedPaise = unallocated,
                 categories = categories,
                 salaryOverdueDays = salaryOverdueDays,
                 overdueBills = unpaid.count { it.dueOrDateMillis < nowMillis }
@@ -124,7 +137,7 @@ object DashboardCalculator {
     }
 
     private fun alerts(
-        cycle: CycleInfo,
+        unallocatedPaise: Long,
         categories: List<CategorySummary>,
         salaryOverdueDays: Int?,
         overdueBills: Int
@@ -135,12 +148,16 @@ object DashboardCalculator {
                 else "Your salary is $salaryOverdueDays day${if (salaryOverdueDays == 1) "" else "s"} late."
             )
         }
-        if (cycle.unallocatedPaise > 0) {
-            add("Unallocated salary: ${Money.format(cycle.unallocatedPaise)} ready to be assigned.")
+        if (unallocatedPaise > 0) {
+            add("Unallocated money: ${Money.format(unallocatedPaise)} not in any budget.")
         }
         categories.filter { it.isOverspent }.forEach {
             add("${it.key.displayName} is over budget by ${Money.format(it.overspentPaise)}.")
         }
+        // General and Other have no budget of their own, so being "over" there means nothing.
+        categories.flatMap { it.subcategories }
+            .filter { !it.isGeneral && it.totalAvailablePaise > 0 && it.isOverspent }
+            .forEach { add("${it.name} is over budget by ${Money.format(it.overspentPaise)}.") }
         if (overdueBills > 0) {
             add("$overdueBills bill${if (overdueBills > 1) "s are" else " is"} overdue.")
         }
@@ -187,6 +204,7 @@ object DashboardCalculator {
             val rows = instances[bill.id].orEmpty()
             val linked = rows.firstOrNull { it.status == TransactionStatus.UNPAID } ?: rows.lastOrNull()
             val isPaid = linked?.status == TransactionStatus.PAID
+            val isSkipped = linked?.status == TransactionStatus.SKIPPED
             val due = linked?.dueDateMillis ?: nowMillis
             BillItem(
                 id = bill.id,
@@ -198,8 +216,9 @@ object DashboardCalculator {
                 dueDateMillis = due,
                 dueDayOfMonth = bill.dueDayOfMonth,
                 isPaid = isPaid,
-                isOverdue = !isPaid && due < nowMillis,
-                transactionId = linked?.id
+                isOverdue = !isPaid && !isSkipped && due < nowMillis,
+                transactionId = linked?.id,
+                isSkipped = isSkipped
             )
         }
     }
@@ -241,13 +260,20 @@ object DashboardCalculator {
         dateMillis = entry.dateMillis,
         subcategoryId = entry.subcategoryId,
         subcategoryName = subsById[entry.subcategoryId]?.name
-            ?: if (entry.kind == TransactionKind.SALARY) "Salary" else "General",
+            ?: when {
+                entry.kind == TransactionKind.SALARY -> "Salary"
+                entry.type == TransactionType.INCOME -> "Income"
+                else -> "General"
+            },
         // The category recorded at the time, so later edits never rewrite history.
         categoryKey = entry.categoryKey,
         accountId = entry.accountId,
         accountName = accountsById[entry.accountId]?.name ?: "Account",
         fundingSourceId = entry.fundingSourceId,
         note = entry.note,
-        isFundFunded = entry.fundingSourceId != null
+        isFundFunded = entry.fundingSourceId != null,
+        kind = entry.kind,
+        createdAtMillis = entry.createdAtMillis,
+        fundId = entry.fundId
     )
 }

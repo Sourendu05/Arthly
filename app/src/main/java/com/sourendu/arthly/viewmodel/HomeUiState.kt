@@ -17,5 +17,7 @@ sealed interface HomeUiState {
 data class HomeScreenState(
     val home: HomeUiState = HomeUiState.Loading,
     val plannedSalaryPaise: Long = 0L,
-    val funds: List<FundSummary> = emptyList()
+    val funds: List<FundSummary> = emptyList(),
+    /** For paying a bill from Home. */
+    val accounts: List<com.sourendu.arthly.model.domain.Account> = emptyList()
 )

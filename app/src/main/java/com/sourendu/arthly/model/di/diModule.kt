@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.room.Room
 import com.sourendu.arthly.model.database.ArthlyDatabase
 import com.sourendu.arthly.model.database.Migrations
+import com.sourendu.arthly.model.domain.SettingsStore
 import com.sourendu.arthly.model.domain.TimeProvider
+import com.sourendu.arthly.model.repository.DataStoreSettingsStore
 import com.sourendu.arthly.model.domain.repository.AccountRepository
 import com.sourendu.arthly.model.domain.repository.BillRepository
 import com.sourendu.arthly.model.domain.repository.CycleRepository
@@ -46,6 +48,9 @@ abstract class RepositoryModule {
 
     @Binds
     abstract fun bindAccountRepository(impl: AccountRepositoryImpl): AccountRepository
+
+    @Binds
+    abstract fun bindSettingsStore(impl: DataStoreSettingsStore): SettingsStore
 }
 
 @Module
